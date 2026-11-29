@@ -628,18 +628,20 @@ local snapTargetLookup = {}
 local snapPreviewFrame
 local snapScanFrame
 local snapScanCursor
-local SNAP_DISTANCE = 8
-local SNAP_CORNER_DISTANCE_SQ = SNAP_DISTANCE * SNAP_DISTANCE * 2
-local SNAP_SELECTION_PADDING = 2
-local SNAP_LINE_WIDTH = 1.5
+local SNAP = {
+	DISTANCE = 8,
+	CORNER_DISTANCE_SQ = 8 * 8 * 2,
+	SELECTION_PADDING = 2,
+	LINE_WIDTH = 1.5
+}
 local snapExclusions = {}
 local snapSidesCache = setmetatable({}, {
 	__mode = "k"
 })
 
 local topLevelParent = {}
-local SNAP_CORNER_POINTS = {"TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT"}
-local SNAP_DIAGONAL_CORNERS = {
+SNAP.CORNER_POINTS = {"TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT"}
+SNAP.DIAGONAL_CORNERS = {
 	TOPLEFT = "BOTTOMRIGHT",
 	TOPRIGHT = "BOTTOMLEFT",
 	BOTTOMLEFT = "TOPRIGHT",
@@ -706,11 +708,15 @@ local function GetSpellPredicate(predicate, spellID)
 	return result == true
 end
 
+CooldownManagerUtils.spellNameCache = {}
 local function GetSpellNameSafe(spellID)
 	if type(spellID) ~= "number" then return end
+	local cached = CooldownManagerUtils.spellNameCache[spellID]
+	if cached then return cached end
 	local spellInfo = GetReminderSpellInfo(spellID)
 	local name = spellInfo and spellInfo.name
 	if IsSecret(name) or type(name) ~= "string" then return end
+	CooldownManagerUtils.spellNameCache[spellID] = name
 	return name
 end
 
@@ -2045,9 +2051,12 @@ function CooldownManagerUtils.PruneObsoleteReminderSpells(profile)
 end
 
 function CooldownManagerUtils:GetProfile()
+	local now = GetTime()
+	local specKey = GetSpecKey()
+	local cachedProfile = self.activeCooldownManagerProfile
+	if self.profileCacheTime == now and cachedProfile and self.activeCooldownManagerSpecKey == specKey and CooldownManagerUtilsDB and self.profileCacheDB == CooldownManagerUtilsDB and cachedProfile.layoutVersion == 4 and cachedProfile.selected and cachedProfile.layout then return cachedProfile end
 	CooldownManagerUtilsDB = CooldownManagerUtilsDB or {}
 	CooldownManagerUtilsDB.cooldownManagerProfiles = CooldownManagerUtilsDB.cooldownManagerProfiles or {}
-	local specKey = GetSpecKey()
 	local layoutKey = self:GetCooldownManagerLayoutKey()
 	local profiles = CooldownManagerUtilsDB.cooldownManagerProfiles
 	profiles[specKey] = profiles[specKey] or {}
@@ -2076,12 +2085,15 @@ function CooldownManagerUtils:GetProfile()
 	profile.selected = profile.selected or {}
 	profile.layout = profile.layout or {}
 	CooldownManagerUtils.PruneObsoleteReminderSpells(profile)
+	self.profileCacheTime = now
+	self.profileCacheDB = CooldownManagerUtilsDB
 	return profile
 end
 
 function CooldownManagerUtils:OnCooldownManagerLayoutChanged()
 	local previousSpecKey = self.activeCooldownManagerSpecKey
 	local previousLayoutKey = self.activeCooldownManagerLayoutKey
+	self.profileCacheTime = nil
 	self:GetProfile()
 	if previousSpecKey == self.activeCooldownManagerSpecKey and previousLayoutKey == self.activeCooldownManagerLayoutKey then return end
 	if self.CaptureReminderRestorePoint then self:CaptureReminderRestorePoint() end
@@ -2629,7 +2641,7 @@ end
 
 local function CheckReplaceMagneticFrameInfo(current, target, sides, point, relativePoint, distance, offset, isHorizontal)
 	local scaledDistance = distance * UIParent:GetEffectiveScale()
-	if scaledDistance > SNAP_DISTANCE then return current end
+	if scaledDistance > SNAP.DISTANCE then return current end
 	if not current or scaledDistance < current.distance then
 		return {
 			target = target,
@@ -2654,13 +2666,13 @@ local function GetCornerMagneticFrameInfo(sides, relativeInfo)
 	if not relativeInfo then return end
 	local relativeSides = relativeInfo.sides
 	local closestPoint, closestRelativePoint, closestSqrDistance
-	for _, point in ipairs(SNAP_CORNER_POINTS) do
+	for _, point in ipairs(SNAP.CORNER_POINTS) do
 		local x, y = GetCornerPosition(sides, point)
-		for _, relativePoint in ipairs(SNAP_CORNER_POINTS) do
-			if SNAP_DIAGONAL_CORNERS[point] ~= relativePoint then
+		for _, relativePoint in ipairs(SNAP.CORNER_POINTS) do
+			if SNAP.DIAGONAL_CORNERS[point] ~= relativePoint then
 				local relativeX, relativeY = GetCornerPosition(relativeSides, relativePoint)
 				local sqrDistance = (x - relativeX) * (x - relativeX) + (y - relativeY) * (y - relativeY)
-				if sqrDistance <= SNAP_CORNER_DISTANCE_SQ and (not closestSqrDistance or sqrDistance < closestSqrDistance) then closestPoint, closestRelativePoint, closestSqrDistance = point, relativePoint, sqrDistance end
+				if sqrDistance <= SNAP.CORNER_DISTANCE_SQ and (not closestSqrDistance or sqrDistance < closestSqrDistance) then closestPoint, closestRelativePoint, closestSqrDistance = point, relativePoint, sqrDistance end
 			end
 		end
 	end
@@ -2787,7 +2799,7 @@ local function SetupPreviewLine(line, info, lineAnchor)
 		line:SetEndPoint("BOTTOM", UIParent, offsetX, offsetY)
 	end
 
-	line:SetThickness(PixelUtil.GetNearestPixelSize(SNAP_LINE_WIDTH, line:GetEffectiveScale(), SNAP_LINE_WIDTH))
+	line:SetThickness(PixelUtil.GetNearestPixelSize(SNAP.LINE_WIDTH, line:GetEffectiveScale(), SNAP.LINE_WIDTH))
 	line:Show()
 end
 
@@ -2837,11 +2849,11 @@ end
 
 local function GetSelectionPadding(point, forYOffset, factor)
 	if forYOffset then
-		if point:find("TOP") then return SNAP_SELECTION_PADDING * factor end
-		if point:find("BOTTOM") then return -SNAP_SELECTION_PADDING * factor end
+		if point:find("TOP") then return SNAP.SELECTION_PADDING * factor end
+		if point:find("BOTTOM") then return -SNAP.SELECTION_PADDING * factor end
 	else
-		if point:find("LEFT") then return -SNAP_SELECTION_PADDING * factor end
-		if point:find("RIGHT") then return SNAP_SELECTION_PADDING * factor end
+		if point:find("LEFT") then return -SNAP.SELECTION_PADDING * factor end
+		if point:find("RIGHT") then return SNAP.SELECTION_PADDING * factor end
 	end
 	return 0
 end
@@ -3864,11 +3876,42 @@ function CooldownManagerUtils.FindReadableAuraByName(unit, name, filter)
 	end
 
 	if type(C_UnitAuras.GetAuraDataByIndex) ~= "function" then return end
+	return CooldownManagerUtils.GetAuraNameIndex(unit, filter)[name]
+end
+
+CooldownManagerUtils.auraNameIndex = {}
+function CooldownManagerUtils.GetAuraNameIndex(unit, filter)
+	local cache = CooldownManagerUtils.auraNameIndex
+	local now = GetTime()
+	if cache.time ~= now then
+		cache.time = now
+		for _, units in pairs(cache) do
+			if type(units) == "table" then
+				for _, names in pairs(units) do
+					names[1] = nil
+					for key in pairs(names) do
+						names[key] = nil
+					end
+				end
+			end
+		end
+	end
+
+	cache[filter] = cache[filter] or {}
+	local names = cache[filter][unit]
+	if not names then
+		names = {}
+		cache[filter][unit] = names
+	end
+
+	if names[1] then return names end
+	names[1] = true
 	for index = 1, 255 do
 		local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, index, filter)
-		if not ok or (not IsSecret(aura) and aura == nil) then return end
-		if not IsSecret(aura) and not IsSecret(aura.name) and aura.name == name then return aura end
+		if not ok or (not IsSecret(aura) and aura == nil) then break end
+		if not IsSecret(aura) and not IsSecret(aura.name) and type(aura.name) == "string" and names[aura.name] == nil then names[aura.name] = aura end
 	end
+	return names
 end
 
 local function GetReadableAuraState(entry)
@@ -3926,46 +3969,57 @@ CooldownManagerUtils.COOLDOWN_VIEWER_BUFF_FRAMES = {"BuffIconCooldownViewer", "B
 CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS = {"spellID", "overrideSpellID", "overrideTooltipSpellID", "linkedSpellID"}
 CooldownManagerUtils.hookedViewerItems = {}
 
-function CooldownManagerUtils.ViewerSpellMatchesEntry(spellID, entry)
-	return type(spellID) == "number" and not IsSecret(spellID) and CooldownManagerUtils.EntryContainsSpell(entry, spellID)
-end
-
-function CooldownManagerUtils.ViewerItemMatchesEntry(info, entry)
-	if type(info) ~= "table" then return false end
-	for _, field in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS) do
-		if CooldownManagerUtils.ViewerSpellMatchesEntry(info[field], entry) then return true end
-	end
-	if type(info.linkedSpellIDs) == "table" then
-		for _, spellID in ipairs(info.linkedSpellIDs) do
-			if CooldownManagerUtils.ViewerSpellMatchesEntry(spellID, entry) then return true end
-		end
-	end
-	return false
-end
-
 function CooldownManagerUtils.HookCooldownViewerItem(item)
 	if CooldownManagerUtils.hookedViewerItems[item] or type(item.OnActiveStateChanged) ~= "function" then return end
 	CooldownManagerUtils.hookedViewerItems[item] = true
 	hooksecurefunc(item, "OnActiveStateChanged", function() CooldownManagerUtils:ScheduleReminderUpdate() end)
 end
 
-function CooldownManagerUtils.GetCooldownViewerAuraState(entry)
-	local state
+CooldownManagerUtils.viewerSpellStates = {}
+function CooldownManagerUtils.AddViewerSpellState(spellID, active)
+	if type(spellID) ~= "number" or IsSecret(spellID) then return end
+	local states = CooldownManagerUtils.viewerSpellStates
+	if active or states[spellID] == nil then states[spellID] = active end
+end
+
+function CooldownManagerUtils.BuildViewerSpellStates()
+	local now = GetTime()
+	if CooldownManagerUtils.viewerSpellStatesTime == now then return CooldownManagerUtils.viewerSpellStates end
+	CooldownManagerUtils.viewerSpellStatesTime = now
+	wipe(CooldownManagerUtils.viewerSpellStates)
 	for _, viewerName in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_BUFF_FRAMES) do
 		local viewer = _G[viewerName]
 		local pool = type(viewer) == "table" and viewer.itemFramePool
 		if type(pool) == "table" and type(pool.EnumerateActive) == "function" then
 			for item in pool:EnumerateActive() do
 				CooldownManagerUtils.HookCooldownViewerItem(item)
-				if item.cooldownID and CooldownManagerUtils.ViewerItemMatchesEntry(item.cooldownInfo, entry) then
-					local active = item.isActive
-					if not IsSecret(active) and type(active) == "boolean" then
-						if active then return true end
-						state = false
+				local info = item.cooldownInfo
+				local active = item.isActive
+				if item.cooldownID and type(info) == "table" and not IsSecret(active) and type(active) == "boolean" then
+					for _, field in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS) do
+						CooldownManagerUtils.AddViewerSpellState(info[field], active)
+					end
+
+					if type(info.linkedSpellIDs) == "table" then
+						for _, spellID in ipairs(info.linkedSpellIDs) do
+							CooldownManagerUtils.AddViewerSpellState(spellID, active)
+						end
 					end
 				end
 			end
 		end
+	end
+	return CooldownManagerUtils.viewerSpellStates
+end
+
+function CooldownManagerUtils.GetCooldownViewerAuraState(entry)
+	local states = CooldownManagerUtils.BuildViewerSpellStates()
+	local state = states[entry.spellID]
+	if state then return true end
+	for _, candidateSpellID in ipairs(entry.candidates) do
+		local candidateState = states[candidateSpellID]
+		if candidateState then return true end
+		if candidateState == false then state = false end
 	end
 	return state
 end
@@ -4245,12 +4299,20 @@ function CooldownManagerUtils.IsBoostedRestUnavailable()
 	return rested / maxXP > CooldownManagerUtils.BOOSTED_REST_MAX_RESTED
 end
 
+CooldownManagerUtils.TANK_SHIELD_SPELLS = {467, 2947, 8316}
 function CooldownManagerUtils.GetTankShieldNames()
-	local names = {}
-	for _, spellID in ipairs({467, 2947, 8316}) do
-		local info = GetReminderSpellInfo(spellID)
-		if info and info.name then names[info.name] = true end
+	if CooldownManagerUtils.tankShieldNames then return CooldownManagerUtils.tankShieldNames end
+	local names, complete = {}, true
+	for _, spellID in ipairs(CooldownManagerUtils.TANK_SHIELD_SPELLS) do
+		local name = GetSpellNameSafe(spellID)
+		if name then
+			names[name] = true
+		else
+			complete = false
+		end
 	end
+
+	if complete then CooldownManagerUtils.tankShieldNames = names end
 	return names
 end
 
@@ -4724,6 +4786,26 @@ function CooldownManagerUtils.GetMageArmorState(selected)
 	return false
 end
 
+CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS = {"entries", "seenEntries", "sharedPaladinState", "sharedPaladinSealState", "sharedHunterAspectState", "sharedShamanShieldState", "sharedMinimapTrackingState", "expiringEntries", "visibleEntries", "visibilityAlphas"}
+CooldownManagerUtils.reminderBarScratch = {}
+function CooldownManagerUtils.GetReminderBarScratch(reminderType)
+	local scratch = CooldownManagerUtils.reminderBarScratch[reminderType]
+	if not scratch then
+		scratch = {}
+		for _, key in ipairs(CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS) do
+			scratch[key] = {}
+		end
+
+		CooldownManagerUtils.reminderBarScratch[reminderType] = scratch
+		return scratch
+	end
+
+	for _, key in ipairs(CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS) do
+		wipe(scratch[key])
+	end
+	return scratch
+end
+
 function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local frame = self:CreateReminderBar(reminderType)
 	local visibleSetting = frame.visibleSetting
@@ -4739,16 +4821,17 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	if not editModeActive and not visibilityAllowed then frame:Hide() end
 	if reminderType == "active" then return CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed) end
 	local selected = self:GetProfile().selected
-	local entries = {}
-	local seenEntries = {}
-	local sharedPaladinState = {}
-	local sharedPaladinSealState = {}
-	local sharedHunterAspectState = {}
-	local sharedShamanShieldState = {}
-	local sharedMinimapTrackingState = {}
-	local expiringEntries = {}
-	local visibleEntries = {}
-	local visibilityAlphas = {}
+	local scratch = CooldownManagerUtils.GetReminderBarScratch(reminderType)
+	local entries = scratch.entries
+	local seenEntries = scratch.seenEntries
+	local sharedPaladinState = scratch.sharedPaladinState
+	local sharedPaladinSealState = scratch.sharedPaladinSealState
+	local sharedHunterAspectState = scratch.sharedHunterAspectState
+	local sharedShamanShieldState = scratch.sharedShamanShieldState
+	local sharedMinimapTrackingState = scratch.sharedMinimapTrackingState
+	local expiringEntries = scratch.expiringEntries
+	local visibleEntries = scratch.visibleEntries
+	local visibilityAlphas = scratch.visibilityAlphas
 	local warningTime = reminderType == "expiring" and self:GetExpiryWarningTime()
 	local layouts = self:GetProfile().layout
 	if editModeActive or (GetUnitFlag(UnitIsDeadOrGhost, "player") ~= true and not self.IsPlayerFlying()) then
