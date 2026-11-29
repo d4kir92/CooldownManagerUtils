@@ -1,4 +1,5 @@
 local _, CooldownManagerUtils = ...
+local hooksecurefunc, C_Timer, CreateFrame = CooldownManagerUtils.TraceEnv("settings")
 
 local GRID_COLUMNS = 7
 local ITEM_SIZE = 38

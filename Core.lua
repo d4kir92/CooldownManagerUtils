@@ -1,4 +1,5 @@
 local _, CooldownManagerUtils = ...
+local hooksecurefunc, C_Timer, CreateFrame = CooldownManagerUtils.TraceEnv("core")
 CooldownManagerUtils:SetAddonOutput()
 CooldownManagerUtils:SetVersion()
 local ICON_SIZE = 50

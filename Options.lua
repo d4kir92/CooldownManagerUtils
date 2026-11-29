@@ -1,4 +1,5 @@
 local _, CooldownManagerUtils = ...
+local _, _, CreateFrame = CooldownManagerUtils.TraceEnv("options")
 local optionsWindow = nil
 local cdmButton = nil
 local ICON = CooldownManagerUtils:GetAddonIcon()
@@ -349,5 +350,12 @@ function CooldownManagerUtils:InitCDMMinimapButton()
 	end
 end
 
-CooldownManagerUtils:AddSlash("cmu", function() CooldownManagerUtils:ToggleOptions() end)
+CooldownManagerUtils:AddSlash("cmu", function(args)
+	local sub = strtrim(args or "")
+	if strlower(sub) == "profile" or strlower(sub):match("^profile%s") then
+		CooldownManagerUtils:ProfilerCommand(strtrim(sub:sub(8)))
+	else
+		CooldownManagerUtils:ToggleOptions()
+	end
+end)
 CooldownManagerUtils:AddSlash("cooldownmanagerutils", function() CooldownManagerUtils:ToggleOptions() end)
