@@ -3872,7 +3872,7 @@ function CooldownManagerUtils.FindReadableAuraByName(unit, name, filter)
 	filter = filter or "HELPFUL"
 	if type(C_UnitAuras.GetAuraDataBySpellName) == "function" then
 		local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, name, filter)
-		if ok and not IsSecret(aura) and aura then return aura end
+		if ok and not IsSecret(aura) then return aura end
 	end
 
 	if type(C_UnitAuras.GetAuraDataByIndex) ~= "function" then return end
@@ -3976,17 +3976,14 @@ function CooldownManagerUtils.HookCooldownViewerItem(item)
 end
 
 CooldownManagerUtils.viewerSpellStates = {}
-function CooldownManagerUtils.AddViewerSpellState(spellID, active)
-	if type(spellID) ~= "number" or IsSecret(spellID) then return end
-	local states = CooldownManagerUtils.viewerSpellStates
-	if active or states[spellID] == nil then states[spellID] = active end
-end
-
 function CooldownManagerUtils.BuildViewerSpellStates()
 	local now = GetTime()
-	if CooldownManagerUtils.viewerSpellStatesTime == now then return CooldownManagerUtils.viewerSpellStates end
+	local states = CooldownManagerUtils.viewerSpellStates
+	if CooldownManagerUtils.viewerSpellStatesTime == now then return states end
 	CooldownManagerUtils.viewerSpellStatesTime = now
-	wipe(CooldownManagerUtils.viewerSpellStates)
+	wipe(states)
+	local isSecret = type(issecretvalue) == "function" and issecretvalue or nil
+	local fields = CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS
 	for _, viewerName in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_BUFF_FRAMES) do
 		local viewer = _G[viewerName]
 		local pool = type(viewer) == "table" and viewer.itemFramePool
@@ -3995,21 +3992,24 @@ function CooldownManagerUtils.BuildViewerSpellStates()
 				CooldownManagerUtils.HookCooldownViewerItem(item)
 				local info = item.cooldownInfo
 				local active = item.isActive
-				if item.cooldownID and type(info) == "table" and not IsSecret(active) and type(active) == "boolean" then
-					for _, field in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS) do
-						CooldownManagerUtils.AddViewerSpellState(info[field], active)
+				if item.cooldownID and type(info) == "table" and not (isSecret and isSecret(active)) and type(active) == "boolean" then
+					for index = 1, #fields do
+						local spellID = info[fields[index]]
+						if type(spellID) == "number" and not (isSecret and isSecret(spellID)) and (active or states[spellID] == nil) then states[spellID] = active end
 					end
 
-					if type(info.linkedSpellIDs) == "table" then
-						for _, spellID in ipairs(info.linkedSpellIDs) do
-							CooldownManagerUtils.AddViewerSpellState(spellID, active)
+					local linked = info.linkedSpellIDs
+					if type(linked) == "table" and not (isSecret and isSecret(linked)) then
+						for index = 1, #linked do
+							local spellID = linked[index]
+							if type(spellID) == "number" and not (isSecret and isSecret(spellID)) and (active or states[spellID] == nil) then states[spellID] = active end
 						end
 					end
 				end
 			end
 		end
 	end
-	return CooldownManagerUtils.viewerSpellStates
+	return states
 end
 
 function CooldownManagerUtils.GetCooldownViewerAuraState(entry)
@@ -4672,7 +4672,39 @@ function CooldownManagerUtils.IsShamanShieldSpell(spellID)
 	return type(spellID) == "number" and CooldownManagerUtils.GetShamanShieldSpellLookup()[spellID] == true
 end
 
+CooldownManagerUtils.entryKindCache = setmetatable({}, {
+	__mode = "k"
+})
+
+CooldownManagerUtils.ENTRY_KIND_NAME_SPELLS = {324, 408510, 52127, 168, 7302, 6117, 30482}
+function CooldownManagerUtils.GetEntryKind(entry)
+	local cache = CooldownManagerUtils.entryKindCache
+	local kind = cache[entry]
+	local count = #entry.candidates
+	local now = GetTime()
+	if kind and kind.count == count and kind.name == entry.name and kind.spellID == entry.spellID and (not kind.retryAt or now < kind.retryAt) then return kind end
+	kind = kind or {}
+	kind.count, kind.name, kind.spellID = count, entry.name, entry.spellID
+	kind.shamanShield = CooldownManagerUtils.ComputeShamanShieldEntry(entry)
+	kind.mageArmor = CooldownManagerUtils.ComputeMageArmorEntry(entry)
+	kind.retryAt = nil
+	for _, spellID in ipairs(CooldownManagerUtils.ENTRY_KIND_NAME_SPELLS) do
+		if GetSpellNameSafe(spellID) == nil then kind.retryAt = now + 5 end
+	end
+
+	cache[entry] = kind
+	return kind
+end
+
 function CooldownManagerUtils.IsShamanShieldEntry(entry)
+	return CooldownManagerUtils.GetEntryKind(entry).shamanShield
+end
+
+function CooldownManagerUtils.IsMageArmorEntry(entry)
+	return CooldownManagerUtils.GetEntryKind(entry).mageArmor
+end
+
+function CooldownManagerUtils.ComputeShamanShieldEntry(entry)
 	if CooldownManagerUtils.IsShamanShieldSpell(entry.spellID) then return true end
 	if entry.name and (entry.name == GetSpellNameSafe(324) or entry.name == GetSpellNameSafe(408510) or entry.name == GetSpellNameSafe(52127)) then return true end
 	for _, candidateSpellID in ipairs(entry.candidates) do
@@ -4734,7 +4766,7 @@ function CooldownManagerUtils.IsMageArmorSpell(spellID)
 	return CooldownManagerUtils.mageArmorSpellLookup[spellID] == true
 end
 
-function CooldownManagerUtils.IsMageArmorEntry(entry)
+function CooldownManagerUtils.ComputeMageArmorEntry(entry)
 	if CooldownManagerUtils.IsMageArmorSpell(entry.spellID) then return true end
 	if entry.name then
 		for _, spellID in ipairs(CooldownManagerUtils.MAGE_ARMOR_BASE_SPELLS) do
