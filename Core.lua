@@ -5174,6 +5174,7 @@ end
 
 function CooldownManagerUtils:GetActiveBuffEntries()
 	if self.activeBuffEntries then return self.activeBuffEntries end
+	if self.sourceRefreshScheduled and not self.availableBuffs then return {} end
 	local entries = {}
 	local seenNames = {}
 	local catalogRanks = self:GetClassSpellCatalog().ranks
