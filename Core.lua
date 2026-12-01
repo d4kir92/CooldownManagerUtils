@@ -2360,6 +2360,15 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	self:UpdateReminderBar()
 end
 
+function CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
+	if self.sourceRefreshScheduled then return end
+	self.sourceRefreshScheduled = true
+	C_Timer.After(0, function()
+		CooldownManagerUtils.sourceRefreshScheduled = nil
+		CooldownManagerUtils:RefreshAvailableBuffs()
+	end)
+end
+
 function CooldownManagerUtils:GetAvailableBuffs()
 	return self.availableBuffs or {}
 end
@@ -5885,7 +5894,7 @@ function CooldownManagerUtils:Initialize()
 	self:InitializeReminderSettings()
 	self:InitMinimapButton()
 	PruneLearnedWeaponEnchants()
-	self:RefreshAvailableBuffs()
+	self:ScheduleAvailableBuffsRefresh()
 	self:UpdateReminderBar()
 	self:ScheduleCooldownManagerLayoutCheck()
 	C_Timer.NewTicker(TIMING.GROUP_BUFF_REFRESH_INTERVAL, function() if IsInGroup() then CooldownManagerUtils:ScheduleGroupBuffUpdate() end end)
@@ -6004,11 +6013,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
-		CooldownManagerUtils:RefreshAvailableBuffs()
+		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "COOLDOWN_VIEWER_DATA_LOADED" then
-		CooldownManagerUtils:RefreshAvailableBuffs()
+		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if CooldownManagerUtils.pendingSourceRefresh then CooldownManagerUtils:RefreshAvailableBuffs() end
@@ -6017,6 +6026,6 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if event == "SPELL_UPDATE_COOLDOWN" then CooldownManagerUtils:UpdateCooldownResetFamilies() end
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	else
-		CooldownManagerUtils:RefreshAvailableBuffs()
+		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 	end
 end)
