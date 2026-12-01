@@ -5016,10 +5016,11 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 							show = true
 							if not duration or duration < remaining then duration = remaining end
 							if duration > warningTime then duration = warningTime end
-							expiringEntries[entry] = {
-								expirationTime = expirationTime,
-								duration = duration
-							}
+							local expiringState = entry.expiringState or {}
+							entry.expiringState = expiringState
+							expiringState.expirationTime = expirationTime
+							expiringState.duration = duration
+							expiringEntries[entry] = expiringState
 						else
 							CooldownManagerUtils.ScheduleExpiryWarning(expirationTime - warningTime)
 						end
@@ -5034,24 +5035,13 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 		end
 	end
 
-	local profile = self:GetProfile()
-	table.sort(entries, function(left, right)
-		local leftLayout = profile.layout[left.spellID]
-		local rightLayout = profile.layout[right.spellID]
-		local leftCategory = leftLayout and leftLayout.category or left.defaultCategory or "hidden"
-		local rightCategory = rightLayout and rightLayout.category or right.defaultCategory or "hidden"
-		local leftCategoryOrder = REMINDER_CATEGORY_ORDER[leftCategory] or 5
-		local rightCategoryOrder = REMINDER_CATEGORY_ORDER[rightCategory] or 5
-		if leftCategoryOrder ~= rightCategoryOrder then return leftCategoryOrder < rightCategoryOrder end
-		local leftOrder = leftLayout and leftLayout.order or math.huge
-		local rightOrder = rightLayout and rightLayout.order or math.huge
-		if leftOrder ~= rightOrder then return leftOrder < rightOrder end
-		return left.name < right.name
-	end)
-
+	CooldownManagerUtils.reminderSortLayouts = self:GetProfile().layout
+	table.sort(entries, CooldownManagerUtils.CompareReminderEntries)
 	local geometry = CooldownManagerUtils.GetReminderBarGeometry(frame)
-	local glowingSpells = {}
 	local previousGlowingSpells = frame.glowingSpells or {}
+	local glowingSpells = frame.spareGlowingSpells or {}
+	wipe(glowingSpells)
+	frame.spareGlowingSpells = previousGlowingSpells
 	local hasVisibleIcons = false
 	for index, entry in ipairs(entries) do
 		local icon = CooldownManagerUtils.PlaceReminderIcon(frame, index, geometry)
@@ -5103,12 +5093,26 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed and hasVisibleIcons)
 end
 
-function CooldownManagerUtils.GetReminderBarGeometry(frame)
-	local geometry = {
-		scale = frame.iconScale or 1,
-		padding = ((frame.iconPadding or DEFAULT_ICON_PADDING) + ICON_PADDING_OFFSET) * (frame.iconScale or 1)
-	}
+function CooldownManagerUtils.CompareReminderEntries(left, right)
+	local layouts = CooldownManagerUtils.reminderSortLayouts
+	local leftLayout = layouts[left.spellID]
+	local rightLayout = layouts[right.spellID]
+	local leftCategory = leftLayout and leftLayout.category or left.defaultCategory or "hidden"
+	local rightCategory = rightLayout and rightLayout.category or right.defaultCategory or "hidden"
+	local leftCategoryOrder = REMINDER_CATEGORY_ORDER[leftCategory] or 5
+	local rightCategoryOrder = REMINDER_CATEGORY_ORDER[rightCategory] or 5
+	if leftCategoryOrder ~= rightCategoryOrder then return leftCategoryOrder < rightCategoryOrder end
+	local leftOrder = leftLayout and leftLayout.order or math.huge
+	local rightOrder = rightLayout and rightLayout.order or math.huge
+	if leftOrder ~= rightOrder then return leftOrder < rightOrder end
+	return left.name < right.name
+end
 
+function CooldownManagerUtils.GetReminderBarGeometry(frame)
+	local geometry = frame.reminderGeometry or {}
+	frame.reminderGeometry = geometry
+	geometry.scale = frame.iconScale or 1
+	geometry.padding = ((frame.iconPadding or DEFAULT_ICON_PADDING) + ICON_PADDING_OFFSET) * geometry.scale
 	geometry.size = frame.iconBaseSize * geometry.scale
 	geometry.horizontal = not Enum or not Enum.CooldownViewerOrientation or frame.orientationSetting == nil or frame.orientationSetting == Enum.CooldownViewerOrientation.Horizontal
 	if geometry.horizontal then
@@ -5457,7 +5461,7 @@ end
 function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry)
 	if state.auraContainerUnsupported then return end
 	local hasDebuffGroup = entry and entry.harmful or not entry and CooldownManagerUtils:IsActiveBuffTracked(CooldownManagerUtils.FOREVER_BOOSTED_REST)
-	local key = tostring(frame.showTimer ~= false) .. tostring(frame.showTooltips ~= false) .. tostring(hasDebuffGroup == true)
+	local key = (frame.showTimer ~= false and 1 or 0) + (frame.showTooltips ~= false and 2 or 0) + (hasDebuffGroup == true and 4 or 0)
 	if state.auraContainer and state.auraContainerKey == key then return state.auraContainer end
 	if state.auraContainer then
 		pcall(state.auraContainer.SetEnabled, state.auraContainer, false)
@@ -5488,6 +5492,13 @@ function CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geomet
 		point, verticalDirection = "BOTTOMLEFT", direction.Up
 	end
 
+	if not frame.auraContainerFilterDirty and frame.auraLayoutContainer == container and frame.auraLayoutPoint == point and frame.auraLayoutScale == geometry.scale and frame.auraLayoutPadding == geometry.padding and frame.auraLayoutHorizontal == geometry.horizontal and frame.auraLayoutDebuff == frame.auraContainerHasDebuffGroup then return end
+	frame.auraLayoutContainer = container
+	frame.auraLayoutPoint = point
+	frame.auraLayoutScale = geometry.scale
+	frame.auraLayoutPadding = geometry.padding
+	frame.auraLayoutHorizontal = geometry.horizontal
+	frame.auraLayoutDebuff = frame.auraContainerHasDebuffGroup
 	pcall(function()
 		container:ClearAllPoints()
 		container:SetPoint(point, frame, point, 0, 0)
@@ -5585,7 +5596,7 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 	end
 
 	if frame.fixedIconPositions and not editModeActive then frame.auraContainerFilterDirty = nil end
-	frame.glowingSpells = {}
+	if frame.glowingSpells then wipe(frame.glowingSpells) end
 	CooldownManagerUtils.FinishReminderBar(frame, count, geometry, visibilityAllowed and hasVisibleIcons)
 end
 
@@ -5598,13 +5609,15 @@ function CooldownManagerUtils:UpdateReminderBar()
 	if self:HasReactiveAbilities() then self:UpdateReminderBarType("ability") end
 end
 
+function CooldownManagerUtils.RunScheduledReminderUpdate()
+	updatePending = false
+	CooldownManagerUtils:UpdateReminderBar()
+end
+
 function CooldownManagerUtils:ScheduleReminderUpdate()
 	if updatePending then return end
 	updatePending = true
-	C_Timer.After(0, function()
-		updatePending = false
-		CooldownManagerUtils:UpdateReminderBar()
-	end)
+	C_Timer.After(0, CooldownManagerUtils.RunScheduledReminderUpdate)
 end
 
 function CooldownManagerUtils:ScheduleGroupBuffUpdate()
@@ -5631,7 +5644,15 @@ function CooldownManagerUtils.GetPlayerAuraInstanceSet()
 	if type(getInstanceIDs) ~= "function" then return end
 	local ok, instanceIDs = pcall(getInstanceIDs, "player", "HELPFUL")
 	if not ok or IsSecret(instanceIDs) or type(instanceIDs) ~= "table" then return end
-	local instanceSet = {}
+	local addon = CooldownManagerUtils
+	local instanceSet = addon.auraInstanceSetBuffer
+	if not instanceSet or instanceSet == addon.lastAuraInstanceSet then
+		instanceSet = addon.auraInstanceSetSpare ~= addon.lastAuraInstanceSet and addon.auraInstanceSetSpare or {}
+	end
+
+	addon.auraInstanceSetSpare = addon.auraInstanceSetBuffer
+	addon.auraInstanceSetBuffer = instanceSet
+	wipe(instanceSet)
 	for _, instanceID in ipairs(instanceIDs) do
 		if IsSecret(instanceID) or type(instanceID) ~= "number" then return end
 		instanceSet[instanceID] = true
@@ -5680,8 +5701,12 @@ function CooldownManagerUtils.SyncAuraInstances()
 	CooldownManagerUtils.lastAuraInstanceSet = current
 	CooldownManagerUtils.PruneAuraInstanceMatches(now, current)
 	CooldownManagerUtils.MatchPendingAuraCast()
-	local keep = {}
-	local removed = {}
+	local keep = CooldownManagerUtils.auraSyncKeep or {}
+	local removed = CooldownManagerUtils.auraSyncRemoved or {}
+	CooldownManagerUtils.auraSyncKeep = keep
+	CooldownManagerUtils.auraSyncRemoved = removed
+	wipe(keep)
+	wipe(removed)
 	for _, cast in ipairs(CooldownManagerUtils.pendingAuraCasts) do
 		keep[cast.spellID] = true
 	end
