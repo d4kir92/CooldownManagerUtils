@@ -81,6 +81,12 @@ local CLASS_AURA_FALLBACKS = {
 			groupBuff = true
 		}
 	},
+	WARLOCK = {
+		{
+			spellID = 18788,
+			auraSpellIDs = {18789, 18790, 18791, 18792}
+		}
+	},
 	WARRIOR = {
 		{
 			spellID = 6673,
@@ -328,6 +334,16 @@ local WEAPON_ENCHANT_FAMILIES = {
 			spells = {3112, 3113, 3114, 9903, 16622, 34339, 34340},
 			iconItems = {28421, 28420, 12643, 7965, 3241, 3240, 3239},
 			item = true
+		},
+		{
+			spells = {25117, 25119, 25121, 25122, 28898, 28019},
+			iconItems = {22522, 23123, 20749, 20750, 20746, 20744},
+			item = true
+		},
+		{
+			spells = {25118, 25120, 25123, 28013},
+			iconItems = {22521, 20748, 20747, 20745},
+			item = true
 		}
 	},
 	merged = {}
@@ -360,7 +376,8 @@ CooldownManagerUtils.foreverReactiveAbilityFamilies = {
 	WARRIOR = {
 		{
 			spells = {7384, 7887, 11584, 11585},
-			dodgeWindow = 5
+			dodgeWindow = 5,
+			dodgeStance = 1
 		},
 		{
 			spells = {6572, 6574, 7379, 11600, 11601, 25288, 25269, 30357, 57823}
@@ -660,6 +677,7 @@ local reminderSettingDefaults = {
 	showTooltips = 1,
 	showGlow = 1,
 	checkGroupBuffs = 1,
+	combineWeaponItems = 0,
 	cooldownDisplayTime = 5
 }
 
@@ -1319,6 +1337,10 @@ local function AddClassAuraFallbackMappings(knownAuraSpells, knownAuraSources, u
 
 		AddCandidate(mapping.candidates, mapping.seen, spellID)
 		AddCandidate(mapping.candidates, mapping.seen, definition.auraSpellID)
+		for _, auraSpellID in ipairs(definition.auraSpellIDs or {}) do
+			AddCandidate(mapping.candidates, mapping.seen, auraSpellID)
+		end
+
 		knownAuraSpells[spellID] = mapping
 		knownAuraSources[spellID] = spellID
 		unlearnedAuraSources[spellID] = true
@@ -1997,13 +2019,15 @@ function CooldownManagerUtils.AddCustomBuffSpells(knownAuraSpells, availableBuff
 end
 
 CooldownManagerUtils.SOULSTONE_AURA = 20707
+CooldownManagerUtils.FOREVER_MAGICAL_AWARENESS = 1297774
+CooldownManagerUtils.SOULSTONE_AURAS = {20707, 20762, 20763, 20764, 20765, 27239, 47883}
 CooldownManagerUtils.CREATE_SOULSTONE_SPELLS = {693, 20752, 20755, 20756, 20757, 27238, 47884}
 
 function CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	local _, class = UnitClass("player")
 	local spellID = CooldownManagerUtils.SOULSTONE_AURA
 	if class ~= "WARLOCK" or not GetSpellNameSafe(spellID) then return end
-	knownAuraSpells[spellID] = knownAuraSpells[spellID] or {candidates = {spellID}}
+	knownAuraSpells[spellID] = knownAuraSpells[spellID] or {candidates = CooldownManagerUtils.SOULSTONE_AURAS}
 	local learned = CooldownManagerUtils.IsSpellRankKnown(spellID)
 	for _, createSpellID in ipairs(CooldownManagerUtils.CREATE_SOULSTONE_SPELLS) do
 		if learned then break end
@@ -2387,6 +2411,11 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	CooldownManagerUtils.AddAmmoEntry(availableBuffs, availableBuffsBySpellID)
 	if self:IsForever() then
 		CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
+		local censerSpellID = self.FOREVER_MAGICAL_AWARENESS
+		if GetReminderSpellInfo(censerSpellID) then
+			knownAuraSpells[censerSpellID] = knownAuraSpells[censerSpellID] or {candidates = {censerSpellID}}
+			AddAvailableSpell(censerSpellID, censerSpellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID)
+		end
 		for _, foreverAuraSpellID in ipairs(self.FOREVER_ACTIVE_AURA_SUGGESTIONS) do
 			knownAuraSpells[foreverAuraSpellID] = knownAuraSpells[foreverAuraSpellID] or {candidates = {foreverAuraSpellID}}
 			AddAvailableSpell(foreverAuraSpellID, foreverAuraSpellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID)
@@ -2521,6 +2550,7 @@ local function ResolveActiveLayoutData()
 	data.barSettings.ability = type(data.barSettings.ability) == "table" and data.barSettings.ability or {}
 	data.barSettings.expiring = type(data.barSettings.expiring) == "table" and data.barSettings.expiring or {}
 	data.barSettings.active = type(data.barSettings.active) == "table" and data.barSettings.active or {}
+	data.barSettings.bars = type(data.barSettings.bars) == "table" and data.barSettings.bars or {}
 	data.position = nil
 	data.settings = nil
 	local changed = key ~= activeLayoutKey or data ~= activeLayoutData
@@ -2535,7 +2565,7 @@ end
 
 local function RestorePosition(frame)
 	local position = GetActiveLayoutData().positions[frame.reminderType]
-	local defaultY = frame.reminderType == "ability" and DEFAULT_REMINDER_Y - 60 or frame.reminderType == "expiring" and DEFAULT_REMINDER_Y + 60 or frame.reminderType == "active" and DEFAULT_REMINDER_Y + 120 or DEFAULT_REMINDER_Y
+	local defaultY = frame.reminderType == "ability" and DEFAULT_REMINDER_Y - 60 or frame.reminderType == "expiring" and DEFAULT_REMINDER_Y + 60 or frame.reminderType == "active" and DEFAULT_REMINDER_Y + 120 or frame.reminderType == "bars" and DEFAULT_REMINDER_Y + 200 or DEFAULT_REMINDER_Y
 	frame:ClearAllPoints()
 	if position then
 		local relativeTo = position.relativeTo and _G[position.relativeTo] or UIParent
@@ -2603,6 +2633,7 @@ local function ApplyReminderSettings(frame)
 	frame.showTooltips = settings.showTooltips == 1
 	frame.showGlow = settings.showGlow == 1
 	frame.checkGroupBuffs = settings.checkGroupBuffs == 1
+	frame.combineWeaponItems = settings.combineWeaponItems == 1
 	frame.cooldownDisplayTime = settings.cooldownDisplayTime
 	frame:SetAlpha(settings.opacity / 100)
 	CooldownManagerUtils:UpdateReminderBar()
@@ -3124,7 +3155,7 @@ local function CreateSliderSetting(parent, layoutIndex, labelText, key, minimum,
 		if optionKey == "AMMOWARNINGCOUNT" then
 			self:SetShown((owner.reminderType == "buff" or owner.reminderType == "expiring") and CooldownManagerUtils.UsesAmmo())
 		else
-			self:SetShown((not optionKey or owner.reminderType == "expiring") and not (owner.reminderType == "active" and key == "cooldownDisplayTime"))
+			self:SetShown((not optionKey or owner.reminderType == "expiring") and not ((owner.reminderType == "active" or owner.reminderType == "bars") and key == "cooldownDisplayTime"))
 		end
 		self.Slider:SetValue(optionKey and CooldownManagerUtils:GetOption(optionKey) or GetReminderSettings(owner.reminderType)[key])
 		self.refreshing = nil
@@ -3162,7 +3193,8 @@ local function CreateCheckboxSetting(parent, layoutIndex, labelText, key)
 
 	row.Refresh = function(self)
 		local owner = parent:GetParent().owner
-		self:SetShown(owner.reminderType ~= "active" or key ~= "showGlow" and key ~= "checkGroupBuffs")
+		local iconOnly = key == "showGlow" or key == "checkGroupBuffs"
+		self:SetShown(not (iconOnly and (owner.reminderType == "active" or owner.reminderType == "bars")) and not (key == "fixedIconPositions" and owner.reminderType == "bars") and (key ~= "combineWeaponItems" or owner.reminderType == "buff" or owner.reminderType == "expiring"))
 		self.Button:SetChecked(GetReminderSettings(owner.reminderType)[key] == 1)
 	end
 
@@ -3247,6 +3279,7 @@ local function CreateReminderOptionsFrame(owner)
 	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 12, CooldownManagerUtils:Trans("LID_EXPIRYWARNINGTIME"), "expiryWarningTime", 1, 60, 1, "", "EXPIRYWARNINGTIME", CooldownManagerUtils:Trans("LID_EXPIRYWARNINGTIME_TOOLTIP")))
 	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 13, CooldownManagerUtils:Trans("LID_FIXED_ICON_POSITIONS"), "fixedIconPositions"))
 	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 14, CooldownManagerUtils:Trans("LID_AMMOWARNINGCOUNT"), "ammoWarningCount", 0, 1000, 10, "", "AMMOWARNINGCOUNT", CooldownManagerUtils:Trans("LID_AMMOWARNINGCOUNT_TOOLTIP")))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 15, CooldownManagerUtils:Trans("LID_COMBINE_WEAPON_ITEMS"), "combineWeaponItems"))
 	panel.Buttons = CreateFrame("Frame", nil, panel, "VerticalLayoutFrame")
 	panel.Buttons:SetPoint("TOP", panel.Settings, "BOTTOM", 0, -12)
 	panel.Buttons.spacing = 2
@@ -3496,14 +3529,14 @@ function CooldownManagerUtils:CreateReminderBar(reminderType)
 	if self.reminderFrames[reminderType] then return self.reminderFrames[reminderType] end
 	local nativeSelection = IsNativeSelectionAvailable()
 	local template = nativeSelection and nil or "BackdropTemplate"
-	local frameName = reminderType == "ability" and "CooldownManagerUtilsAbilityReminderFrame" or reminderType == "expiring" and "CooldownManagerUtilsExpiringReminderFrame" or reminderType == "active" and "CooldownManagerUtilsActiveBuffFrame" or "CooldownManagerUtilsReminderFrame"
+	local frameName = reminderType == "ability" and "CooldownManagerUtilsAbilityReminderFrame" or reminderType == "expiring" and "CooldownManagerUtilsExpiringReminderFrame" or reminderType == "active" and "CooldownManagerUtilsActiveBuffFrame" or reminderType == "bars" and "CooldownManagerUtilsTrackedBarFrame" or "CooldownManagerUtilsReminderFrame"
 	local frame = CreateFrame("Frame", frameName, UIParent, template)
 	frame:SetFrameStrata("MEDIUM")
 	frame:SetClampedToScreen(true)
 	frame.icons = {}
 	frame.reminderType = reminderType
 	frame.iconBaseSize = reminderType == "ability" and ICON_SIZE or BUFF_ICON_SIZE
-	frame.labelKey = reminderType == "ability" and "LID_PROCREMINDER_EDITMODE" or reminderType == "expiring" and "LID_EXPIRINGBUFFS_EDITMODE" or reminderType == "active" and "LID_ACTIVEBUFFS" or "LID_BUFFREMINDERS_EDITMODE"
+	frame.labelKey = reminderType == "ability" and "LID_PROCREMINDER_EDITMODE" or reminderType == "expiring" and "LID_EXPIRINGBUFFS_EDITMODE" or reminderType == "active" and "LID_ACTIVEBUFFS" or reminderType == "bars" and "LID_TRACKEDBARS" or "LID_BUFFREMINDERS_EDITMODE"
 	self.reminderFrames[reminderType] = frame
 	if nativeSelection then
 		SetupAddonEditModeFrame(frame)
@@ -3985,6 +4018,7 @@ end
 
 function CooldownManagerUtils.IsTargetDodgeActive(family)
 	if not family or not family.dodgeWindow then return false end
+	if family.dodgeStance and GetShapeshiftForm() == family.dodgeStance then return false end
 	local dodgeTime = CooldownManagerUtils.targetDodgeState.time
 	return dodgeTime ~= nil and GetTime() - dodgeTime < family.dodgeWindow
 end
@@ -4012,6 +4046,33 @@ function CooldownManagerUtils.FindReadableAuraByName(unit, name, filter)
 
 	if type(C_UnitAuras.GetAuraDataByIndex) ~= "function" then return end
 	return CooldownManagerUtils.GetAuraNameIndex(unit, filter)[name]
+end
+
+CooldownManagerUtils.BUFF_NAME_ALIAS_PAIRS = {{1126, 21849}, {1459, 23028}, {1243, 21562}, {14752, 27681}, {976, 27683}}
+function CooldownManagerUtils.GetBuffNameAliases(name)
+	local aliases = CooldownManagerUtils.buffNameAliases
+	if not aliases then
+		aliases = {}
+		if CooldownManagerUtils:IsForever() then
+			for _, pair in ipairs(CooldownManagerUtils.BUFF_NAME_ALIAS_PAIRS) do
+				local single, group = GetSpellNameSafe(pair[1]), GetSpellNameSafe(pair[2])
+				if single and group and single ~= group then
+					aliases[single] = group
+					aliases[group] = single
+				end
+			end
+		end
+
+		CooldownManagerUtils.buffNameAliases = aliases
+	end
+	return aliases[name]
+end
+
+function CooldownManagerUtils.FindEntryAuraByName(unit, name, filter)
+	local aura = CooldownManagerUtils.FindReadableAuraByName(unit, name, filter)
+	if aura then return aura end
+	local alias = name and CooldownManagerUtils.GetBuffNameAliases(name)
+	if alias then return CooldownManagerUtils.FindReadableAuraByName(unit, alias, filter) end
 end
 
 CooldownManagerUtils.auraNameIndex = {}
@@ -4059,14 +4120,24 @@ local function GetReadableAuraState(entry)
 	if not C_UnitAuras then return end
 	if entry.harmful then
 		if type(C_UnitAuras.GetUnitAuraBySpellID) ~= "function" then return end
-		local ok, aura = pcall(C_UnitAuras.GetUnitAuraBySpellID, "player", entry.spellID)
-		if not ok or IsSecret(aura) then return end
-		if aura then
-			TrackAuraExpiration(entry, aura)
-			return true, aura
+		local secret = false
+		for _, spellID in ipairs(entry.candidates or {entry.spellID}) do
+			local ok, aura = pcall(C_UnitAuras.GetUnitAuraBySpellID, "player", spellID)
+			if not ok or IsSecret(aura) then
+				secret = true
+			elseif aura then
+				TrackAuraExpiration(entry, aura)
+				return true, aura
+			end
 		end
 
-		if IsAuraSecretNow(entry.spellID) then return end
+		local namedAura = CooldownManagerUtils.FindReadableAuraByName("player", entry.name, "HARMFUL")
+		if namedAura then
+			TrackAuraExpiration(entry, namedAura)
+			return true, namedAura
+		end
+
+		if secret or IsAuraSecretNow(entry.spellID) then return end
 		SetAuraExpiration(entry.spellID, nil)
 		return false
 	end
@@ -4087,7 +4158,7 @@ local function GetReadableAuraState(entry)
 		end
 	end
 
-	local aura = CooldownManagerUtils.FindReadableAuraByName("player", entry.name)
+	local aura = CooldownManagerUtils.FindEntryAuraByName("player", entry.name)
 	if not aura and (entry.activeBuff or entry.custom) then aura = CooldownManagerUtils.FindReadableAuraByName("player", entry.name, "HARMFUL") end
 	if aura then
 		TrackAuraExpiration(entry, aura)
@@ -4458,14 +4529,34 @@ function CooldownManagerUtils.GetUnitBuffState(unit, entry)
 		end
 	end
 
-	if CooldownManagerUtils.FindReadableAuraByName(unit, entry.name) then return "present" end
+	if CooldownManagerUtils.FindEntryAuraByName(unit, entry.name) then return "present" end
 	return unknown and "unknown" or "missing"
 end
 
 function CooldownManagerUtils.GetSoulstoneState(entry)
+	local unknown = false
+	local getAura = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
 	for _, unit in ipairs(GetGroupUnits() or {"player"}) do
-		if GetUnitFlag(UnitExists, unit) and CooldownManagerUtils.FindReadableAuraByName(unit, entry.name, "HELPFUL|PLAYER") then return true end
+		if GetUnitFlag(UnitExists, unit) then
+			for _, spellID in ipairs(type(getAura) == "function" and CooldownManagerUtils.SOULSTONE_AURAS or {}) do
+				local ok, aura = pcall(getAura, unit, spellID)
+				if not ok or IsSecret(aura) then
+					unknown = true
+				elseif aura then
+					local source = aura.sourceUnit
+					if IsSecret(source) then
+						unknown = true
+					elseif source == nil or source == "player" or (type(source) == "string" and UnitIsUnit(source, "player")) then
+						return true
+					end
+				end
+			end
+
+			if CooldownManagerUtils.FindReadableAuraByName(unit, entry.name, "HELPFUL|PLAYER") then return true end
+		end
 	end
+
+	if unknown then return nil end
 	return false
 end
 
@@ -5065,6 +5156,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	frame.visibilityAllowed = visibilityAllowed
 	if not editModeActive and not visibilityAllowed then frame:Hide() end
 	if reminderType == "active" then return CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed) end
+	if reminderType == "bars" then return CooldownManagerUtils.UpdateTrackedBarFrame(frame, visibilityAllowed) end
 	local profile = self:GetProfile()
 	local selected = profile.selected
 	local scratch = CooldownManagerUtils.GetReminderBarScratch(reminderType)
@@ -5083,6 +5175,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local playerClass = self.GetPlayerClass()
 	if editModeActive or (GetUnitFlag(UnitIsDeadOrGhost, "player") ~= true and not self.IsPlayerFlying()) then
 		local hasSelectedEntries = false
+		local itemEnchantShown = false
 		local tankShieldNames
 		for spellID in pairs(selected) do
 			local entry = GetSavedEntry(spellID)
@@ -5227,6 +5320,11 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					end
 
 					if sharedShamanShieldState.mageArmorPresent ~= nil then show = not sharedShamanShieldState.mageArmorPresent end
+				end
+
+				if show and frame.combineWeaponItems and entry.weaponEnchant and GetWeaponEnchantEntryKind(entry) == "item" then
+					if itemEnchantShown then show = false end
+					itemEnchantShown = true
 				end
 
 				if not show and warningTime and not entry.reactiveAbility then
@@ -5418,20 +5516,33 @@ function CooldownManagerUtils:GetSeenAuras()
 	return CooldownManagerUtilsGlobalDB.seenAuras
 end
 
+function CooldownManagerUtils:GetSeenDebuffs()
+	CooldownManagerUtilsGlobalDB = CooldownManagerUtilsGlobalDB or {}
+	if type(CooldownManagerUtilsGlobalDB.seenDebuffs) ~= "table" then CooldownManagerUtilsGlobalDB.seenDebuffs = {} end
+	return CooldownManagerUtilsGlobalDB.seenDebuffs
+end
+
 function CooldownManagerUtils.RecordSeenAura(aura)
 	if IsSecret(aura) or type(aura) ~= "table" then return end
-	local spellID, helpful = aura.spellId, aura.isHelpful
-	if IsSecret(spellID) or IsSecret(helpful) or helpful ~= true or type(spellID) ~= "number" then return end
-	local seen = CooldownManagerUtils:GetSeenAuras()
-	if not seen[spellID] and GetSpellNameSafe(spellID) then seen[spellID] = true end
+	local spellID, helpful, harmful = aura.spellId, aura.isHelpful, aura.isHarmful
+	if IsSecret(spellID) or type(spellID) ~= "number" then return end
+	local seen
+	if not IsSecret(helpful) and helpful == true then
+		seen = CooldownManagerUtils:GetSeenAuras()
+	elseif CooldownManagerUtils:IsForever() and not IsSecret(harmful) and harmful == true then
+		seen = CooldownManagerUtils:GetSeenDebuffs()
+	end
+	if seen and not seen[spellID] and GetSpellNameSafe(spellID) then seen[spellID] = true end
 end
 
 function CooldownManagerUtils.RecordCurrentSeenAuras()
 	if not C_UnitAuras or type(C_UnitAuras.GetAuraDataByIndex) ~= "function" then return end
-	for index = 1, 255 do
-		local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", index, "HELPFUL")
-		if not ok or (not IsSecret(aura) and aura == nil) then return end
-		CooldownManagerUtils.RecordSeenAura(aura)
+	for _, filter in ipairs(CooldownManagerUtils:IsForever() and {"HELPFUL", "HARMFUL"} or {"HELPFUL"}) do
+		for index = 1, 255 do
+			local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", index, filter)
+			if not ok or (not IsSecret(aura) and aura == nil) then break end
+			CooldownManagerUtils.RecordSeenAura(aura)
+		end
 	end
 end
 
@@ -5443,18 +5554,26 @@ function CooldownManagerUtils.CreateActiveBuffSpell(spellID)
 	local maelstromAura = CooldownManagerUtils.FOREVER_MAELSTROM_AURA
 	if forever and spellName == GetSpellNameSafe(maelstromAura) then spellID = maelstromAura end
 	local spellInfo = GetReminderSpellInfo(spellID)
+	local kind = CooldownManagerUtils:GetActiveBuffKinds()[spellID]
 	return {
 		spellID = spellID,
 		name = spellName,
 		iconID = spellInfo and spellInfo.iconID or 134400,
-		harmful = forever and spellID == CooldownManagerUtils.FOREVER_BOOSTED_REST
+		activeKind = kind or "buff",
+		harmful = kind == "debuff" or forever and spellID == CooldownManagerUtils.FOREVER_BOOSTED_REST
 	}
 end
 
-function CooldownManagerUtils:GetActiveBuffEntries()
-	if self.activeBuffEntries then return self.activeBuffEntries end
-	if self.sourceRefreshScheduled and not self.availableBuffs then return {} end
-	local entries = {}
+function CooldownManagerUtils:GetActiveBuffKinds()
+	CooldownManagerUtilsDB = CooldownManagerUtilsDB or {}
+	if type(CooldownManagerUtilsDB.activeBuffKinds) ~= "table" then CooldownManagerUtilsDB.activeBuffKinds = {} end
+	return CooldownManagerUtilsDB.activeBuffKinds
+end
+
+function CooldownManagerUtils:BuildActiveEntries()
+	local all = {}
+	local icons = {}
+	local bars = {}
 	local seenNames = {}
 	local catalogRanks = self:GetClassSpellCatalog().ranks
 	for _, spellID in ipairs(self:GetActiveBuffList()) do
@@ -5468,13 +5587,39 @@ function CooldownManagerUtils:GetActiveBuffEntries()
 			for _, rankSpellID in ipairs(catalogRanks[spell.name] or {}) do
 				AddCandidate(spell.candidates, seen, rankSpellID)
 			end
-			table.insert(entries, spell)
+			table.insert(all, spell)
+			table.insert(spell.activeKind == "bar" and bars or icons, spell)
 		end
 	end
 
-	self.activeBuffEntries = entries
+	self.activeBuffEntries = icons
+	self.trackedBarEntries = bars
+	self.allActiveEntries = all
 	if self.reminderFrames.active then self.reminderFrames.active.auraContainerFilterDirty = true end
-	return entries
+end
+
+function CooldownManagerUtils:GetActiveBuffEntries()
+	if self.activeBuffEntries then return self.activeBuffEntries end
+	if self.sourceRefreshScheduled and not self.availableBuffs then return {} end
+	self:BuildActiveEntries()
+	return self.activeBuffEntries
+end
+
+function CooldownManagerUtils:GetTrackedBarEntries()
+	self:GetActiveBuffEntries()
+	return self.trackedBarEntries or {}
+end
+
+function CooldownManagerUtils:GetAllActiveEntries()
+	self:GetActiveBuffEntries()
+	return self.allActiveEntries or {}
+end
+
+function CooldownManagerUtils:HasActiveDebuffEntries()
+	for _, entry in ipairs(self:GetActiveBuffEntries()) do
+		if entry.harmful then return true end
+	end
+	return false
 end
 
 function CooldownManagerUtils:OnActiveBuffsChanged()
@@ -5486,7 +5631,7 @@ function CooldownManagerUtils:OnActiveBuffsChanged()
 end
 
 function CooldownManagerUtils:IsActiveBuffTracked(spellID, spellName)
-	for _, entry in ipairs(self:GetActiveBuffEntries()) do
+	for _, entry in ipairs(self:GetAllActiveEntries()) do
 		if entry.spellID == spellID or spellName and entry.name == spellName then return true end
 	end
 	return false
@@ -5496,6 +5641,8 @@ function CooldownManagerUtils:AddActiveBuff(spellID)
 	local spell = self.CreateActiveBuffSpell(spellID)
 	if not spell or self:IsActiveBuffTracked(spell.spellID, spell.name) then return false end
 	table.insert(self:GetActiveBuffList(), spell.spellID)
+	local kinds = self:GetActiveBuffKinds()
+	if kinds[spell.spellID] == nil and self:GetSeenDebuffs()[spell.spellID] and not self:GetSeenAuras()[spell.spellID] then kinds[spell.spellID] = "debuff" end
 	self:OnActiveBuffsChanged()
 	return true
 end
@@ -5504,19 +5651,30 @@ function CooldownManagerUtils:RemoveActiveBuff(entry)
 	if type(entry) ~= "table" then return end
 	local list = self:GetActiveBuffList()
 	for index = #list, 1, -1 do
-		if list[index] == entry.spellID or GetSpellNameSafe(list[index]) == entry.name then table.remove(list, index) end
+		if list[index] == entry.spellID or GetSpellNameSafe(list[index]) == entry.name then
+			self:GetActiveBuffKinds()[list[index]] = nil
+			table.remove(list, index)
+		end
 	end
 
 	self:OnActiveBuffsChanged()
 end
 
-function CooldownManagerUtils:SetActiveBuffOrder(entries)
+function CooldownManagerUtils:SetActiveBuffOrder(buffEntries, debuffEntries, barEntries)
 	local list = self:GetActiveBuffList()
+	local kinds = self:GetActiveBuffKinds()
 	wipe(list)
-	for _, entry in ipairs(entries) do
-		table.insert(list, entry.spellID)
+	wipe(kinds)
+	local function AddEntries(entries, kind)
+		for _, entry in ipairs(entries or {}) do
+			table.insert(list, entry.spellID)
+			if kind then kinds[entry.spellID] = kind end
+		end
 	end
 
+	AddEntries(buffEntries)
+	AddEntries(debuffEntries, "debuff")
+	AddEntries(barEntries, "bar")
 	self:OnActiveBuffsChanged()
 end
 
@@ -5552,6 +5710,10 @@ function CooldownManagerUtils:FindActiveBuffSpells(query)
 	end
 
 	for seenSpellID in pairs(self:GetSeenAuras()) do
+		Add(seenSpellID, needle)
+	end
+
+	for seenSpellID in pairs(self:GetSeenDebuffs()) do
 		Add(seenSpellID, needle)
 	end
 
@@ -5611,8 +5773,7 @@ function CooldownManagerUtils.GetActiveBuffSpellFilter(onlyEntry, harmful)
 		end
 	end
 
-	if harmful then return includeSpellIDs end
-	for seenSpellID in pairs(CooldownManagerUtils:GetSeenAuras()) do
+	for seenSpellID in pairs(harmful and CooldownManagerUtils:GetSeenDebuffs() or CooldownManagerUtils:GetSeenAuras()) do
 		local seenName = GetSpellNameSafe(seenSpellID)
 		if seenName and names[seenName] then includeSpellIDs[seenSpellID] = true end
 	end
@@ -5707,7 +5868,7 @@ end
 
 function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry)
 	if state.auraContainerUnsupported then return end
-	local hasDebuffGroup = entry and entry.harmful or not entry and CooldownManagerUtils:IsActiveBuffTracked(CooldownManagerUtils.FOREVER_BOOSTED_REST)
+	local hasDebuffGroup = entry and entry.harmful or not entry and CooldownManagerUtils:HasActiveDebuffEntries()
 	local key = (frame.showTimer ~= false and 1 or 0) + (frame.showTooltips ~= false and 2 or 0) + (hasDebuffGroup == true and 4 or 0)
 	if state.auraContainer and state.auraContainerKey == key then return state.auraContainer end
 	if state.auraContainer then
@@ -5847,12 +6008,28 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 	CooldownManagerUtils.FinishReminderBar(frame, count, geometry, visibilityAllowed and hasVisibleIcons)
 end
 
+function CooldownManagerUtils.GetEntryAuraState(entry)
+	local present, aura = GetAuraState(entry)
+	if present ~= nil then presenceCache[entry.spellID] = present end
+	return presenceCache[entry.spellID], aura
+end
+
+function CooldownManagerUtils.GetEntryExpiration(entry)
+	local expirationTime = auraExpirationCache[entry.spellID]
+	return expirationTime, expirationTime and GetLearnedAuras().durations[entry.spellID]
+end
+
+function CooldownManagerUtils.IsEditModeActive()
+	return editModeActive
+end
+
 function CooldownManagerUtils:UpdateReminderBar()
 	if self.sourceRefreshScheduled and not self.availableBuffs then return end
 	self.SyncAuraInstances()
 	self:UpdateReminderBarType("buff")
 	self:UpdateReminderBarType("expiring")
 	self:UpdateReminderBarType("active")
+	self:UpdateReminderBarType("bars")
 	if self:HasReactiveAbilities() then self:UpdateReminderBarType("ability") end
 end
 
@@ -6067,7 +6244,7 @@ end
 function CooldownManagerUtils:OnActiveBuffCast(spellID, spellName, castTime)
 	local castFamily = self.GetExclusiveSpellFamily(spellID)
 	local changed = false
-	for _, entry in ipairs(self:GetActiveBuffEntries()) do
+	for _, entry in ipairs(self:GetAllActiveEntries()) do
 		if GetReadableAuraState(entry) == nil then
 			if self.EntryMatchesSpell(entry, spellID, spellName) then
 				presenceCache[entry.spellID] = true
@@ -6171,7 +6348,7 @@ end
 
 function CooldownManagerUtils:OnTargetCombatEvent(action)
 	if not self:IsForever() or IsSecret(action) or action ~= "DODGE" then return end
-	if self.combatLogActive and IsInGroup() then return end
+	if self.combatLogActive or IsInGroup() then return end
 	self:OnTargetDodge()
 end
 
@@ -6261,6 +6438,7 @@ function CooldownManagerUtils:Initialize()
 	self:CreateReminderBar("buff")
 	self:CreateReminderBar("expiring")
 	self:CreateReminderBar("active")
+	self:CreateReminderBar("bars")
 	if self:HasReactiveAbilities() then self:CreateReminderBar("ability") end
 	self.RecordCurrentSeenAuras()
 	if EventRegistry then
@@ -6341,8 +6519,12 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			CooldownManagerUtils:ScheduleReminderUpdate()
 		elseif IsGroupUnit(unit) then
 			CooldownManagerUtils:ScheduleGroupBuffUpdate()
+			if select(2, UnitClass("player")) == "WARLOCK" then CooldownManagerUtils:ScheduleReminderUpdate() end
 		end
-	elseif event == "PLAYER_TARGET_CHANGED" or event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" or event == "UPDATE_EXHAUSTION" then
+	elseif event == "PLAYER_TARGET_CHANGED" then
+		CooldownManagerUtils.targetDodgeState.time = nil
+		CooldownManagerUtils:ScheduleReminderUpdate()
+	elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" or event == "UPDATE_EXHAUSTION" then
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "GROUP_ROSTER_UPDATE" or event == "UNIT_CONNECTION" then
 		CooldownManagerUtils:ScheduleGroupBuffUpdate()

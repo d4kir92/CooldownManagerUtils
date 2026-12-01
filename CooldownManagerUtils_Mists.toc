@@ -47,5 +47,6 @@ locale\zhTW.lua
 
 profiler.lua
 Core.lua
+TrackedBars.lua
 Settings.lua
 Options.lua

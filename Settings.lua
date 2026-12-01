@@ -20,7 +20,9 @@ local CATEGORY_DEFINITIONS = {
 	{key = "trackedBuff", localeKey = "LID_BUFFREMINDERS_CATEGORY_BUFFS", abilityLocaleKey = "LID_ABILITYREMINDERS_CATEGORY_ABILITIES"},
 	{key = "hidden", titleGlobal = "COOLDOWN_VIEWER_SETTINGS_CATEGORY_NOT_IN_BAR", localeKey = "LID_BUFFREMINDERS_CATEGORY_HIDDEN", abilityLocaleKey = "LID_ABILITYREMINDERS_CATEGORY_HIDDEN"},
 	{key = "notLearned", localeKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", abilityLocaleKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", readOnly = true},
-	{key = "activeBuff", localeKey = "LID_ACTIVEBUFFS_CATEGORY_TRACKED", activeOnly = true}
+	{key = "activeBuff", localeKey = "LID_ACTIVEBUFFS_CATEGORY_TRACKED", activeOnly = true},
+	{key = "activeDebuff", localeKey = "LID_ACTIVEDEBUFFS_CATEGORY_TRACKED", activeOnly = true},
+	{key = "activeBar", localeKey = "LID_TRACKEDBARS_CATEGORY", activeOnly = true}
 }
 
 local ACTIVE_TAB_ATLAS = "icon_trackedbuffs"
@@ -102,7 +104,7 @@ local function FinishDrag()
 			targetIndex = math.max(1, math.min(targetIndex, #dropCategory.entries + 1))
 			table.insert(dropCategory.entries, targetIndex, sourceEntry)
 			if customMode == "active" then
-				CooldownManagerUtils:SetActiveBuffOrder(categoryByKey.activeBuff.entries)
+				CooldownManagerUtils:SetActiveBuffOrder(categoryByKey.activeBuff.entries, categoryByKey.activeDebuff.entries, categoryByKey.activeBar.entries)
 			else
 				CooldownManagerUtils:SaveReminderLayout(categoryModels)
 			end
@@ -116,7 +118,7 @@ end
 
 function CooldownManagerUtils:CaptureReminderRestorePoint()
 	reminderRestorePoint = CopyTable(self:GetProfile())
-	activeRestorePoint = CopyTable(self:GetActiveBuffList())
+	activeRestorePoint = {list = CopyTable(self:GetActiveBuffList()), kinds = CopyTable(self:GetActiveBuffKinds())}
 	if reminderUndoButton then reminderUndoButton:Disable() end
 end
 
@@ -127,8 +129,11 @@ local function RestoreReminderProfile()
 	for key, value in pairs(reminderRestorePoint) do profile[key] = CopyTable(value) end
 	if activeRestorePoint then
 		local list = CooldownManagerUtils:GetActiveBuffList()
+		local kinds = CooldownManagerUtils:GetActiveBuffKinds()
 		wipe(list)
-		for _, spellID in ipairs(activeRestorePoint) do table.insert(list, spellID) end
+		wipe(kinds)
+		for _, spellID in ipairs(activeRestorePoint.list) do table.insert(list, spellID) end
+		for spellID, kind in pairs(activeRestorePoint.kinds) do kinds[spellID] = kind end
 		CooldownManagerUtils.activeBuffEntries = nil
 	end
 
@@ -330,7 +335,10 @@ local function CreateCategoryFrame(parent, definition, index)
 end
 
 local function BuildActiveCategoryModels(byKey)
-	for _, entry in ipairs(CooldownManagerUtils:GetActiveBuffEntries()) do table.insert(byKey.activeBuff.entries, entry) end
+	for _, entry in ipairs(CooldownManagerUtils:GetAllActiveEntries()) do
+		local key = entry.activeKind == "bar" and "activeBar" or entry.activeKind == "debuff" and "activeDebuff" or "activeBuff"
+		table.insert(byKey[key].entries, entry)
+	end
 end
 
 local function BuildCategoryModels()
