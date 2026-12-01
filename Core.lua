@@ -4004,20 +4004,54 @@ end
 
 CooldownManagerUtils.COOLDOWN_VIEWER_BUFF_FRAMES = {"BuffIconCooldownViewer", "BuffBarCooldownViewer"}
 CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS = {"spellID", "overrideSpellID", "overrideTooltipSpellID", "linkedSpellID"}
+CooldownManagerUtils.COOLDOWN_VIEWER_ITEM_DATA_HOOKS = {"OnCooldownIDSet", "OnCooldownIDCleared", "ResetCooldownData", "SetOverrideSpell", "SetLinkedSpell"}
+CooldownManagerUtils.VIEWER_SPELL_STATES_MAX_AGE = 1
 CooldownManagerUtils.hookedViewerItems = {}
+
+function CooldownManagerUtils.InvalidateViewerSpellStates()
+	CooldownManagerUtils.viewerSpellStatesDirty = true
+end
+
+function CooldownManagerUtils.OnViewerItemActiveStateChanged()
+	CooldownManagerUtils.viewerSpellStatesDirty = true
+	CooldownManagerUtils:ScheduleReminderUpdate()
+end
 
 function CooldownManagerUtils.HookCooldownViewerItem(item)
 	if CooldownManagerUtils.hookedViewerItems[item] or type(item.OnActiveStateChanged) ~= "function" then return end
 	CooldownManagerUtils.hookedViewerItems[item] = true
-	hooksecurefunc(item, "OnActiveStateChanged", function() CooldownManagerUtils:ScheduleReminderUpdate() end)
+	hooksecurefunc(item, "OnActiveStateChanged", CooldownManagerUtils.OnViewerItemActiveStateChanged)
+	for _, method in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_ITEM_DATA_HOOKS) do
+		if type(item[method]) == "function" then hooksecurefunc(item, method, CooldownManagerUtils.InvalidateViewerSpellStates) end
+	end
+end
+
+function CooldownManagerUtils.CountActiveViewerItems()
+	local count = 0
+	for _, viewerName in ipairs(CooldownManagerUtils.COOLDOWN_VIEWER_BUFF_FRAMES) do
+		local viewer = _G[viewerName]
+		local pool = type(viewer) == "table" and viewer.itemFramePool
+		if type(pool) == "table" and type(pool.GetNumActive) == "function" then
+			count = count + (pool:GetNumActive() or 0)
+		else
+			return
+		end
+	end
+	return count
 end
 
 CooldownManagerUtils.viewerSpellStates = {}
 function CooldownManagerUtils.BuildViewerSpellStates()
+	local addon = CooldownManagerUtils
 	local now = GetTime()
-	local states = CooldownManagerUtils.viewerSpellStates
-	if CooldownManagerUtils.viewerSpellStatesTime == now then return states end
-	CooldownManagerUtils.viewerSpellStatesTime = now
+	local states = addon.viewerSpellStates
+	if addon.viewerSpellStatesTime == now then return states end
+	addon.viewerSpellStatesTime = now
+	local activeCount = addon.CountActiveViewerItems()
+	if not addon.viewerSpellStatesDirty and activeCount and activeCount == addon.viewerSpellStatesCount and addon.viewerSpellStatesBuiltAt and now - addon.viewerSpellStatesBuiltAt < addon.VIEWER_SPELL_STATES_MAX_AGE then return states end
+	addon.viewerSpellStatesDirty = false
+	addon.viewerSpellStatesCount = activeCount
+	addon.viewerSpellStatesBuiltAt = now
 	wipe(states)
 	local isSecret = type(issecretvalue) == "function" and issecretvalue or nil
 	local fields = CooldownManagerUtils.COOLDOWN_VIEWER_SPELL_FIELDS
@@ -4889,7 +4923,8 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 
 	if not editModeActive and not visibilityAllowed then frame:Hide() end
 	if reminderType == "active" then return CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed) end
-	local selected = self:GetProfile().selected
+	local profile = self:GetProfile()
+	local selected = profile.selected
 	local scratch = CooldownManagerUtils.GetReminderBarScratch(reminderType)
 	local entries = scratch.entries
 	local seenEntries = scratch.seenEntries
@@ -4902,7 +4937,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local visibleEntries = scratch.visibleEntries
 	local visibilityAlphas = scratch.visibilityAlphas
 	local warningTime = reminderType == "expiring" and self:GetExpiryWarningTime()
-	local layouts = self:GetProfile().layout
+	local layouts = profile.layout
 	if editModeActive or (GetUnitFlag(UnitIsDeadOrGhost, "player") ~= true and not self.IsPlayerFlying()) then
 		for spellID in pairs(selected) do
 			local entry = GetSavedEntry(spellID)
@@ -5035,7 +5070,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 		end
 	end
 
-	CooldownManagerUtils.reminderSortLayouts = self:GetProfile().layout
+	CooldownManagerUtils.reminderSortLayouts = layouts
 	table.sort(entries, CooldownManagerUtils.CompareReminderEntries)
 	local geometry = CooldownManagerUtils.GetReminderBarGeometry(frame)
 	local previousGlowingSpells = frame.glowingSpells or {}
@@ -6078,9 +6113,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if CooldownManagerUtils.pendingSourceRefresh then CooldownManagerUtils:RefreshAvailableBuffs() end
+		CooldownManagerUtils.InvalidateViewerSpellStates()
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "PLAYER_REGEN_DISABLED" or event == "SPELL_UPDATE_COOLDOWN" or event == "ACTIONBAR_UPDATE_USABLE" or event == "SPELL_UPDATE_USABLE" or event == "SPELL_ACTIVATION_OVERLAY_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_HIDE" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
 		if event == "SPELL_UPDATE_COOLDOWN" then CooldownManagerUtils:UpdateCooldownResetFamilies() end
+		if event == "PLAYER_REGEN_DISABLED" or event == "ADDON_RESTRICTION_STATE_CHANGED" then CooldownManagerUtils.InvalidateViewerSpellStates() end
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	else
 		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
