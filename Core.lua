@@ -726,11 +726,26 @@ function CooldownManagerUtils:HasRetailProcAbilities()
 	return C_CooldownViewer ~= nil and type(C_CooldownViewer.GetCooldownViewerCategorySet) == "function" and type(C_CooldownViewer.GetCooldownViewerCooldownInfo) == "function" and Enum ~= nil and Enum.CooldownViewerCategory ~= nil
 end
 
+function CooldownManagerUtils.GetPlayerClass()
+	if CooldownManagerUtils.playerClass == nil then
+		local _, class = UnitClass("player")
+		if class then CooldownManagerUtils.playerClass = class end
+	end
+	return CooldownManagerUtils.playerClass
+end
+
 function CooldownManagerUtils:HasReactiveAbilities()
-	if self:HasRetailProcAbilities() then return true end
-	if not self:IsForever() then return false end
-	local _, class = UnitClass("player")
-	return self.foreverReactiveAbilityFamilies[class] ~= nil
+	if self.hasReactiveAbilities ~= nil then return self.hasReactiveAbilities end
+	local result = false
+	if self:HasRetailProcAbilities() then
+		result = true
+	elseif self:IsForever() then
+		local class = self.GetPlayerClass()
+		if not class then return false end
+		result = self.foreverReactiveAbilityFamilies[class] ~= nil
+	end
+	self.hasReactiveAbilities = result
+	return result
 end
 
 function CooldownManagerUtils.GetForeverReactiveAbilityFamily(spellID)
@@ -2043,11 +2058,17 @@ function CooldownManagerUtils:GetCooldownManagerLayoutKey()
 	return "starter"
 end
 
+CooldownManagerUtils.prunedProfiles = setmetatable({}, {
+	__mode = "k"
+})
+
 function CooldownManagerUtils.PruneObsoleteReminderSpells(profile)
+	if CooldownManagerUtils.prunedProfiles[profile] then return end
 	for spellID in pairs(OBSOLETE_REMINDER_SPELLS) do
 		if profile.selected[spellID] ~= nil then profile.selected[spellID] = nil end
 		if profile.layout[spellID] ~= nil then profile.layout[spellID] = nil end
 	end
+	CooldownManagerUtils.prunedProfiles[profile] = true
 end
 
 function CooldownManagerUtils:GetProfile()
@@ -2252,25 +2273,47 @@ end
 
 CooldownManagerUtils.AMMO_SPELL_ID = 75
 CooldownManagerUtils.AMMO_FALLBACK_ICON = 132382
+CooldownManagerUtils.ammoCountCache = {}
+function CooldownManagerUtils.InvalidateAmmoCache()
+	CooldownManagerUtils.ammoCountCache.valid = false
+end
+
 function CooldownManagerUtils.GetAmmoSlot()
+	if CooldownManagerUtils.cachedAmmoSlot ~= nil then return CooldownManagerUtils.cachedAmmoSlot or nil end
 	if type(GetInventorySlotInfo) ~= "function" then return end
 	local ok, slot = pcall(GetInventorySlotInfo, "AmmoSlot")
-	if ok and type(slot) == "number" then return slot end
+	if ok and type(slot) == "number" then
+		CooldownManagerUtils.cachedAmmoSlot = slot
+		return slot
+	end
+	CooldownManagerUtils.cachedAmmoSlot = false
 end
 
 function CooldownManagerUtils.UsesAmmo()
-	local _, class = UnitClass("player")
-	return class == "HUNTER" and CooldownManagerUtils.GetAmmoSlot() ~= nil
+	return CooldownManagerUtils.GetPlayerClass() == "HUNTER" and CooldownManagerUtils.GetAmmoSlot() ~= nil
 end
 
 function CooldownManagerUtils.GetAmmoCount()
 	local slot = CooldownManagerUtils.GetAmmoSlot()
 	if not slot then return end
+	local cache = CooldownManagerUtils.ammoCountCache
+	local now = GetTime()
+	if cache.valid and cache.time and now - cache.time < TIMING.GROUP_BUFF_REFRESH_INTERVAL then return cache.count, cache.iconID end
 	local itemID = GetInventoryItemID("player", slot)
-	if not itemID then return 0 end
-	local getItemCount = C_Item and C_Item.GetItemCount or _G.GetItemCount
-	local count = type(getItemCount) == "function" and getItemCount(itemID) or GetInventoryItemCount("player", slot)
-	return tonumber(count) or 0, GetInventoryItemTexture("player", slot)
+	local count, iconID
+	if not itemID then
+		count = 0
+	else
+		local getItemCount = C_Item and C_Item.GetItemCount or _G.GetItemCount
+		local rawCount = type(getItemCount) == "function" and getItemCount(itemID) or GetInventoryItemCount("player", slot)
+		count = tonumber(rawCount) or 0
+		iconID = GetInventoryItemTexture("player", slot)
+	end
+	cache.count = count
+	cache.iconID = iconID
+	cache.time = now
+	cache.valid = true
+	return count, iconID
 end
 
 function CooldownManagerUtils.GetAmmoState(entry)
@@ -2319,6 +2362,8 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	self.spellBookSignature = CooldownManagerUtils.GetSpellBookSignature()
 	self.classSpellCatalog = nil
 	self.activeBuffEntries = nil
+	self.InvalidateMinimapTrackingCache()
+	self.InvalidateAmmoCache()
 	LearnCurrentPlayerAuras()
 	local knownAuraSpells, knownAuraSources, unlearnedAuraSources, learnedAuraSources = BuildKnownAuraSpellLookup()
 	CooldownManagerUtils.AddForeverWarriorDebuffMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
@@ -3413,7 +3458,12 @@ local function CreateReminderIcon(parent, index)
 	icon.Cooldown:SetDrawSwipe(true)
 	icon.Cooldown:SetDrawEdge(false)
 	if _G[ICON_COUNTDOWN_FONT] and icon.Cooldown.SetCountdownFont then icon.Cooldown:SetCountdownFont(ICON_COUNTDOWN_FONT) end
-	icon.Cooldown:SetScript("OnCooldownDone", function(cooldown) if not cooldown.updating then CooldownManagerUtils:ScheduleReminderUpdate() end end)
+	icon.Cooldown:SetScript("OnCooldownDone", function(cooldown)
+		if not cooldown.updating then
+			CooldownManagerUtils.InvalidateSpellCooldownCache()
+			CooldownManagerUtils:ScheduleReminderUpdate()
+		end
+	end)
 	icon.Cooldown:SetScript("OnUpdate", function(cooldown, elapsed)
 		if not cooldown.displayTime or cooldown.displayTime <= 0 then return end
 		cooldown.displayElapsed = (cooldown.displayElapsed or 0) + elapsed
@@ -3593,6 +3643,16 @@ end
 
 local function GetPaladinSealState()
 	if not C_UnitAuras or type(C_UnitAuras.GetPlayerAuraBySpellID) ~= "function" then return end
+	local lastSpellID = CooldownManagerUtils.lastActivePaladinSealSpellID
+	if lastSpellID and not IsAuraSecretNow(lastSpellID) then
+		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, lastSpellID)
+		if ok and not IsSecret(aura) and aura then
+			TrackPaladinSealAura(aura)
+			paladinSealPresent = true
+			return true
+		end
+	end
+
 	local unknown = false
 	for _, spellID in ipairs(GetPaladinSealAuraSpells()) do
 		if IsAuraSecretNow(spellID) then
@@ -3602,6 +3662,7 @@ local function GetPaladinSealState()
 			if not ok or IsSecret(aura) then
 				unknown = true
 			elseif aura then
+				CooldownManagerUtils.lastActivePaladinSealSpellID = spellID
 				TrackPaladinSealAura(aura)
 				paladinSealPresent = true
 				return true
@@ -3639,6 +3700,16 @@ end
 
 local function GetHunterAspectState()
 	if not C_UnitAuras or type(C_UnitAuras.GetPlayerAuraBySpellID) ~= "function" then return end
+	local lastSpellID = CooldownManagerUtils.lastActiveHunterAspectSpellID
+	if lastSpellID and not IsAuraSecretNow(lastSpellID) then
+		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, lastSpellID)
+		if ok and not IsSecret(aura) and aura then
+			TrackHunterAspectAura(aura)
+			hunterAspectPresent = true
+			return true
+		end
+	end
+
 	local unknown = false
 	for _, spellID in ipairs(GetHunterAspectAuraSpells()) do
 		if IsAuraSecretNow(spellID) then
@@ -3648,6 +3719,7 @@ local function GetHunterAspectState()
 			if not ok or IsSecret(aura) then
 				unknown = true
 			elseif aura then
+				CooldownManagerUtils.lastActiveHunterAspectSpellID = spellID
 				TrackHunterAspectAura(aura)
 				hunterAspectPresent = true
 				return true
@@ -3763,29 +3835,55 @@ local function TrackAuraExpiration(entry, aura)
 	SetAuraExpiration(entry.spellID, expirationTime)
 end
 
+CooldownManagerUtils.minimapTrackingCache = {}
+function CooldownManagerUtils.InvalidateMinimapTrackingCache()
+	CooldownManagerUtils.minimapTrackingCache.valid = false
+end
+
 local function GetMinimapTrackingState()
 	if not C_Minimap or type(C_Minimap.GetNumTrackingTypes) ~= "function" or type(C_Minimap.GetTrackingFilter) ~= "function" or type(C_Minimap.GetTrackingInfo) ~= "function" then return nil end
+	local cache = CooldownManagerUtils.minimapTrackingCache
+	local now = GetTime()
+	if cache.valid and cache.time and now - cache.time < TIMING.GROUP_BUFF_REFRESH_INTERVAL then return cache.state end
 	local countOK, count = pcall(C_Minimap.GetNumTrackingTypes)
 	if not countOK or IsSecret(count) or type(count) ~= "number" then return nil end
 	local found = false
 	local unknown = false
+	local state
 	for index = 1, count do
-		local filterOK, filter = pcall(C_Minimap.GetTrackingFilter, index)
 		local infoOK, info = pcall(C_Minimap.GetTrackingInfo, index)
-		if filterOK and infoOK and not IsSecret(filter) and not IsSecret(info) and type(filter) == "table" and type(info) == "table" then
-			local spellID = filter.spellID or info.spellID
-			if not IsSecret(spellID) and type(spellID) == "number" then
-				found = true
-				if IsSecret(info.active) then
-					unknown = true
-				elseif info.active == true then
-					return true
+		if infoOK and not IsSecret(info) and type(info) == "table" then
+			local active = info.active
+			local activeSecret = IsSecret(active)
+			if activeSecret or active == true or not found then
+				local spellID = info.spellID
+				if IsSecret(spellID) or type(spellID) ~= "number" then
+					local filterOK, filter = pcall(C_Minimap.GetTrackingFilter, index)
+					if filterOK and not IsSecret(filter) and type(filter) == "table" then
+						spellID = filter.spellID
+					else
+						spellID = nil
+					end
+				end
+
+				if not IsSecret(spellID) and type(spellID) == "number" then
+					found = true
+					if activeSecret then
+						unknown = true
+					elseif active == true then
+						state = true
+						break
+					end
 				end
 			end
 		end
 	end
 
-	if found and not unknown then return false end
+	if state == nil and found and not unknown then state = false end
+	cache.state = state
+	cache.time = now
+	cache.valid = true
+	return state
 end
 
 function CooldownManagerUtils.GetSpellCooldownEnd(spellID)
@@ -4167,9 +4265,18 @@ function CooldownManagerUtils.GetTargetDebuff(entry)
 end
 
 function CooldownManagerUtils.IsPlayerFlying()
+	local now = GetTime()
+	if CooldownManagerUtils.playerFlyingTime == now then return CooldownManagerUtils.playerFlyingValue end
+	local result = false
 	local ok, flying = pcall(IsFlying)
-	if ok and not IsSecret(flying) and flying then return true end
-	return GetUnitFlag(UnitOnTaxi, "player") == true
+	if ok and not IsSecret(flying) and flying then
+		result = true
+	else
+		result = GetUnitFlag(UnitOnTaxi, "player") == true
+	end
+	CooldownManagerUtils.playerFlyingTime = now
+	CooldownManagerUtils.playerFlyingValue = result
+	return result
 end
 
 function CooldownManagerUtils.CheckFlyingState()
@@ -4374,11 +4481,12 @@ CooldownManagerUtils.TANK_SHIELD_SPELLS = {467, 2947, 8316}
 function CooldownManagerUtils.GetTankShieldNames()
 	if CooldownManagerUtils.tankShieldNames then return CooldownManagerUtils.tankShieldNames end
 	local names, complete = {}, true
+	local doesExist = C_Spell and type(C_Spell.DoesSpellExist) == "function" and C_Spell.DoesSpellExist
 	for _, spellID in ipairs(CooldownManagerUtils.TANK_SHIELD_SPELLS) do
 		local name = GetSpellNameSafe(spellID)
 		if name then
 			names[name] = true
-		else
+		elseif not doesExist or doesExist(spellID) then
 			complete = false
 		end
 	end
@@ -4502,29 +4610,61 @@ function CooldownManagerUtils.EntryMatchesSpell(entry, spellID, spellName)
 	return false
 end
 
+CooldownManagerUtils.spellCooldownCache = {}
+CooldownManagerUtils.spellCooldownCacheGen = 0
+function CooldownManagerUtils.InvalidateSpellCooldownCache()
+	CooldownManagerUtils.spellCooldownCacheGen = CooldownManagerUtils.spellCooldownCacheGen + 1
+end
+
 function CooldownManagerUtils.GetSpellCooldownState(spellID)
 	if not C_Spell then return false end
-	if C_Spell.GetSpellCooldownDuration then
-		local ok, duration = pcall(C_Spell.GetSpellCooldownDuration, spellID, true)
-		if ok and duration and duration.IsZero then
-			local zeroOK, isZero = pcall(duration.IsZero, duration)
-			if zeroOK and not IsSecret(isZero) then
-				if isZero then return false end
-				return true, duration
-			end
+	local now = GetTime()
+	local gen = CooldownManagerUtils.spellCooldownCacheGen
+	local cache = CooldownManagerUtils.spellCooldownCache
+	local slot = cache[spellID]
+	if slot and slot.time == now and slot.gen == gen then return slot[1], slot[2], slot[3], slot[4], slot[5], slot[6], slot[7] end
+	if not slot then
+		slot = {}
+		cache[spellID] = slot
+	end
 
-			if zeroOK then return false, duration, nil, nil, nil, true, isZero end
+	local onCooldown, durationObject, startTime, duration, modRate, isSecret, secretIsZero = false
+	local resolved = false
+	if C_Spell.GetSpellCooldownDuration then
+		local ok, durObj = pcall(C_Spell.GetSpellCooldownDuration, spellID, true)
+		if ok and durObj and durObj.IsZero then
+			local zeroOK, isZero = pcall(durObj.IsZero, durObj)
+			if zeroOK and not IsSecret(isZero) then
+				resolved = true
+				if not isZero then
+					onCooldown, durationObject = true, durObj
+				end
+			elseif zeroOK then
+				resolved = true
+				onCooldown, durationObject, isSecret, secretIsZero = false, durObj, true, isZero
+			end
 		end
 	end
 
-	if not C_Spell.GetSpellCooldown then return false end
-	local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
-	if not ok or type(info) ~= "table" or info.isOnGCD == true or info.isEnabled == false then return false end
-	local startTime, duration = info.startTime, info.duration
-	if IsSecret(startTime) or IsSecret(duration) then return info.isActive == true end
-	if type(startTime) ~= "number" or type(duration) ~= "number" or startTime <= 0 or duration <= 1.5 then return false end
-	if startTime + duration <= GetTime() then return false end
-	return true, nil, startTime, duration, not IsSecret(info.modRate) and info.modRate or 1
+	if not resolved and C_Spell.GetSpellCooldown then
+		local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
+		if ok and type(info) == "table" and info.isOnGCD ~= true and info.isEnabled ~= false then
+			local start, length = info.startTime, info.duration
+			if IsSecret(start) or IsSecret(length) then
+				onCooldown = info.isActive == true
+			elseif type(start) == "number" and type(length) == "number" and start > 0 and length > 1.5 and start + length > now then
+				onCooldown = true
+				startTime = start
+				duration = length
+				modRate = not IsSecret(info.modRate) and info.modRate or 1
+			end
+		end
+	end
+
+	slot.time = now
+	slot.gen = gen
+	slot[1], slot[2], slot[3], slot[4], slot[5], slot[6], slot[7] = onCooldown, durationObject, startTime, duration, modRate, isSecret, secretIsZero
+	return onCooldown, durationObject, startTime, duration, modRate, isSecret, secretIsZero
 end
 
 function CooldownManagerUtils.IsReactiveSpellUsable(spellID)
@@ -4759,8 +4899,9 @@ function CooldownManagerUtils.GetEntryKind(entry)
 	kind.shamanShield = CooldownManagerUtils.ComputeShamanShieldEntry(entry)
 	kind.mageArmor = CooldownManagerUtils.ComputeMageArmorEntry(entry)
 	kind.retryAt = nil
+	local doesExist = C_Spell and type(C_Spell.DoesSpellExist) == "function" and C_Spell.DoesSpellExist
 	for _, spellID in ipairs(CooldownManagerUtils.ENTRY_KIND_NAME_SPELLS) do
-		if GetSpellNameSafe(spellID) == nil then kind.retryAt = now + 5 end
+		if GetSpellNameSafe(spellID) == nil and (not doesExist or doesExist(spellID)) then kind.retryAt = now + 5 end
 	end
 
 	cache[entry] = kind
@@ -4921,6 +5062,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 		end
 	end
 
+	frame.visibilityAllowed = visibilityAllowed
 	if not editModeActive and not visibilityAllowed then frame:Hide() end
 	if reminderType == "active" then return CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed) end
 	local profile = self:GetProfile()
@@ -4938,7 +5080,10 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local visibilityAlphas = scratch.visibilityAlphas
 	local warningTime = reminderType == "expiring" and self:GetExpiryWarningTime()
 	local layouts = profile.layout
+	local playerClass = self.GetPlayerClass()
 	if editModeActive or (GetUnitFlag(UnitIsDeadOrGhost, "player") ~= true and not self.IsPlayerFlying()) then
+		local hasSelectedEntries = false
+		local tankShieldNames
 		for spellID in pairs(selected) do
 			local entry = GetSavedEntry(spellID)
 			local available = self.availableBuffsBySpellID
@@ -4947,28 +5092,90 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			local entryBarType = entry and (entry.reactiveAbility and "ability" or entryLayout and entryLayout.category == "expiringBuff" and "expiring" or "buff")
 			if entry and entry.isLearned ~= false and entryBarType == reminderType and not seenEntries[entry] then
 				seenEntries[entry] = true
+				hasSelectedEntries = true
 				local show, targetAura
+				local skipOverrides = false
 				if entry.targetDebuff then
 					local present
 					present, targetAura = CooldownManagerUtils.GetTargetDebuff(entry)
 					show = present == false
+					skipOverrides = true
 				elseif entry.reactiveAbility then
 					local present, alpha = CooldownManagerUtils.GetReactiveAbilityState(entry)
 					if present ~= nil then presenceCache[entry.spellID] = present end
 					show = presenceCache[entry.spellID] == true
 					visibilityAlphas[entry] = alpha
-				else
+					skipOverrides = true
+				elseif entry.minimapTracking then
+					if not sharedMinimapTrackingState.resolved then
+						sharedMinimapTrackingState.present = GetMinimapTrackingState()
+						sharedMinimapTrackingState.resolved = true
+					end
+					if sharedMinimapTrackingState.present ~= nil then presenceCache[entry.spellID] = sharedMinimapTrackingState.present end
+					show = presenceCache[entry.spellID] == false
+					entry.tankOnly = false
+					if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+					skipOverrides = true
+				elseif entry.ammo then
+					local present = CooldownManagerUtils.GetAmmoState(entry)
+					if present ~= nil then presenceCache[entry.spellID] = present end
+					show = presenceCache[entry.spellID] == false
+					entry.tankOnly = false
+					if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+					skipOverrides = true
+				elseif not editModeActive and entry.hunterAspect then
+					if not sharedHunterAspectState.resolved then
+						sharedHunterAspectState.present = GetHunterAspectState()
+						sharedHunterAspectState.resolved = true
+					end
+					if sharedHunterAspectState.present ~= nil then
+						show = not sharedHunterAspectState.present
+						entry.tankOnly = false
+						if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+						skipOverrides = true
+					end
+				elseif not editModeActive and entry.paladinSeal then
+					if not sharedPaladinSealState.resolved then
+						sharedPaladinSealState.present = GetPaladinSealState()
+						sharedPaladinSealState.resolved = true
+					end
+					if sharedPaladinSealState.present ~= nil then
+						show = not sharedPaladinSealState.present
+						entry.tankOnly = false
+						if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+						skipOverrides = true
+					end
+				elseif not editModeActive and entry.paladinAura then
+					if not sharedPaladinSealState.auraResolved then
+						sharedPaladinSealState.auraPresent = CooldownManagerUtils.GetPaladinAuraState()
+						sharedPaladinSealState.auraResolved = true
+					end
+					if sharedPaladinSealState.auraPresent ~= nil then
+						show = not sharedPaladinSealState.auraPresent
+						entry.tankOnly = false
+						if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+						skipOverrides = true
+					end
+				end
+
+				if not skipOverrides then
 					local present = GetAuraState(entry)
 					if present ~= nil then presenceCache[entry.spellID] = present end
-					CooldownManagerUtils.UpdateGroupBuffState(entry, sharedPaladinState, frame.checkGroupBuffs)
+					if not tankShieldNames then tankShieldNames = CooldownManagerUtils.GetTankShieldNames() end
+					if entry.groupBuff or tankShieldNames[entry.name] then
+						CooldownManagerUtils.UpdateGroupBuffState(entry, sharedPaladinState, frame.checkGroupBuffs)
+					else
+						entry.tankOnly = false
+						if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+					end
 					local cached = presenceCache[entry.spellID]
 					local unknownAura = cached == nil and not entry.weaponEnchant and not entry.minimapTracking and not entry.ammo
 					show = cached == false or unknownAura or CooldownManagerUtils.IsGroupBuffMissing(entry)
 				end
 
-				if entry.tankOnly or entry.paladinBlessing and frame.checkGroupBuffs and IsInGroup() then
+				if not skipOverrides and (entry.tankOnly or entry.paladinBlessing and frame.checkGroupBuffs and IsInGroup()) then
 					show = CooldownManagerUtils.IsGroupBuffMissing(entry)
-				elseif entry.paladinBlessing then
+				elseif not skipOverrides and entry.paladinBlessing then
 					if not sharedPaladinState.selfResolved then
 						sharedPaladinState.selfPresent = CooldownManagerUtils.GetPlayerPaladinBlessingState()
 						sharedPaladinState.selfResolved = true
@@ -4977,7 +5184,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					if sharedPaladinState.selfPresent ~= nil then show = not sharedPaladinState.selfPresent end
 				end
 
-				if entry.paladinAura then
+				if not skipOverrides and entry.paladinAura then
 					if not sharedPaladinSealState.auraResolved then
 						sharedPaladinSealState.auraPresent = CooldownManagerUtils.GetPaladinAuraState()
 						sharedPaladinSealState.auraResolved = true
@@ -4986,7 +5193,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					if sharedPaladinSealState.auraPresent ~= nil then show = not sharedPaladinSealState.auraPresent end
 				end
 
-				if entry.paladinSeal then
+				if not skipOverrides and entry.paladinSeal then
 					if not sharedPaladinSealState.resolved then
 						sharedPaladinSealState.present = GetPaladinSealState()
 						sharedPaladinSealState.resolved = true
@@ -4995,7 +5202,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					if sharedPaladinSealState.present ~= nil then show = not sharedPaladinSealState.present end
 				end
 
-				if entry.hunterAspect then
+				if not skipOverrides and entry.hunterAspect then
 					if not sharedHunterAspectState.resolved then
 						sharedHunterAspectState.present = GetHunterAspectState()
 						sharedHunterAspectState.resolved = true
@@ -5004,7 +5211,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					if sharedHunterAspectState.present ~= nil then show = not sharedHunterAspectState.present end
 				end
 
-				if CooldownManagerUtils.IsShamanShieldEntry(entry) then
+				if not skipOverrides and playerClass == "SHAMAN" and CooldownManagerUtils.IsShamanShieldEntry(entry) then
 					if not sharedShamanShieldState.resolved then
 						sharedShamanShieldState.present = CooldownManagerUtils.GetShamanShieldState(selected)
 						sharedShamanShieldState.resolved = true
@@ -5013,22 +5220,13 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					if sharedShamanShieldState.present ~= nil then show = not sharedShamanShieldState.present end
 				end
 
-				if CooldownManagerUtils.IsMageArmorEntry(entry) then
+				if not skipOverrides and playerClass == "MAGE" and CooldownManagerUtils.IsMageArmorEntry(entry) then
 					if not sharedShamanShieldState.mageArmorResolved then
 						sharedShamanShieldState.mageArmorPresent = CooldownManagerUtils.GetMageArmorState(selected)
 						sharedShamanShieldState.mageArmorResolved = true
 					end
 
 					if sharedShamanShieldState.mageArmorPresent ~= nil then show = not sharedShamanShieldState.mageArmorPresent end
-				end
-
-				if entry.minimapTracking then
-					if not sharedMinimapTrackingState.resolved then
-						sharedMinimapTrackingState.present = GetMinimapTrackingState()
-						sharedMinimapTrackingState.resolved = true
-					end
-
-					if sharedMinimapTrackingState.present ~= nil then show = not sharedMinimapTrackingState.present end
 				end
 
 				if not show and warningTime and not entry.reactiveAbility then
@@ -5068,6 +5266,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 				if frame.fixedIconPositions or visibleEntries[entry] then table.insert(entries, entry) end
 			end
 		end
+		frame.hasSelectedEntries = hasSelectedEntries
 	end
 
 	CooldownManagerUtils.reminderSortLayouts = layouts
@@ -5078,9 +5277,11 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	wipe(glowingSpells)
 	frame.spareGlowingSpells = previousGlowingSpells
 	local hasVisibleIcons = false
+	local hasPowerCheckIcons = false
 	for index, entry in ipairs(entries) do
 		local icon = CooldownManagerUtils.PlaceReminderIcon(frame, index, geometry)
 		if not visibleEntries[entry] then
+			icon.desatCheckPower = nil
 			CooldownManagerUtils.UpdateIconGlow(icon, false)
 			icon:Hide()
 		else
@@ -5107,7 +5308,16 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			end
 
 			icon.Texture:SetTexture(entry.iconID)
-			CooldownManagerUtils.SetIconDesaturation(icon.Texture, previewPresent or onCooldown or not entry.ammo and CooldownManagerUtils.HasInsufficientPower(displaySpellID), cooldownSecret, cooldownSecretIsZero)
+			local desatBase = previewPresent or onCooldown or false
+			local checkPower = not entry.ammo and not desatBase
+			local insufficientPower = checkPower and CooldownManagerUtils.HasInsufficientPower(displaySpellID) or false
+			icon.desatBase = desatBase
+			icon.desatCheckPower = checkPower
+			icon.desatPower = insufficientPower
+			icon.desatCooldownSecret = cooldownSecret
+			icon.desatCooldownSecretIsZero = cooldownSecretIsZero
+			if checkPower then hasPowerCheckIcons = true end
+			CooldownManagerUtils.SetIconDesaturation(icon.Texture, desatBase or insufficientPower, cooldownSecret, cooldownSecretIsZero)
 			icon.Texture:SetAlpha(previewPresent and 0.5 or 1)
 			icon:SetMouseClickEnabled(false)
 			icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
@@ -5124,6 +5334,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 		end
 	end
 
+	frame.hasPowerCheckIcons = hasPowerCheckIcons
 	frame.glowingSpells = glowingSpells
 	CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed and hasVisibleIcons)
 end
@@ -5174,6 +5385,7 @@ end
 
 function CooldownManagerUtils.FinishReminderBar(frame, count, geometry, visibilityAllowed)
 	for index = count + 1, #frame.icons do
+		frame.icons[index].desatCheckPower = nil
 		CooldownManagerUtils.UpdateIconGlow(frame.icons[index], false)
 		frame.icons[index]:Hide()
 	end
@@ -5644,15 +5856,88 @@ function CooldownManagerUtils:UpdateReminderBar()
 	if self:HasReactiveAbilities() then self:UpdateReminderBarType("ability") end
 end
 
+function CooldownManagerUtils:NeedsAbilityBarUpdate()
+	if not self:HasReactiveAbilities() then return false end
+	if editModeActive then return true end
+	local frame = self.reminderFrames.ability
+	if not frame then return true end
+	if frame:IsShown() then return true end
+	if frame.visibilityAllowed == false then return false end
+	return frame.hasSelectedEntries ~= false
+end
+
+function CooldownManagerUtils:RefreshVisibleIconPower(reminderType)
+	local frame = self.reminderFrames[reminderType]
+	if not frame or not frame:IsShown() or not frame.hasPowerCheckIcons then return end
+	for _, icon in ipairs(frame.icons) do
+		if icon:IsShown() and icon.desatCheckPower and icon.spellID then
+			local power = CooldownManagerUtils.HasInsufficientPower(icon.spellID)
+			if power ~= icon.desatPower then
+				icon.desatPower = power
+				CooldownManagerUtils.SetIconDesaturation(icon.Texture, icon.desatBase or power, icon.desatCooldownSecret, icon.desatCooldownSecretIsZero)
+			end
+		end
+	end
+end
+
 function CooldownManagerUtils.RunScheduledReminderUpdate()
+	local addon = CooldownManagerUtils
+	local full = addon.pendingFullUpdate
+	local ability = addon.pendingAbilityUpdate
+	local usability = addon.pendingUsabilityUpdate
 	updatePending = false
-	CooldownManagerUtils:UpdateReminderBar()
+	addon.pendingFullUpdate = nil
+	addon.pendingAbilityUpdate = nil
+	addon.pendingUsabilityUpdate = nil
+	if full or (not ability and not usability) then
+		addon:UpdateReminderBar()
+		return
+	end
+
+	if usability then
+		addon:RefreshVisibleIconPower("buff")
+		addon:RefreshVisibleIconPower("expiring")
+	end
+
+	if ability and addon:NeedsAbilityBarUpdate() then addon:UpdateReminderBarType("ability") end
 end
 
 function CooldownManagerUtils:ScheduleReminderUpdate()
+	self.pendingFullUpdate = true
 	if updatePending then return end
 	updatePending = true
 	C_Timer.After(0, CooldownManagerUtils.RunScheduledReminderUpdate)
+end
+
+function CooldownManagerUtils:ScheduleAbilityUpdate()
+	if self.pendingFullUpdate or not self:NeedsAbilityBarUpdate() then return end
+	self.pendingAbilityUpdate = true
+	if updatePending then return end
+	updatePending = true
+	C_Timer.After(0, CooldownManagerUtils.RunScheduledReminderUpdate)
+end
+
+function CooldownManagerUtils:OnUsableUpdate()
+	if self.pendingFullUpdate then return end
+	if self:NeedsAbilityBarUpdate() then
+		self.pendingAbilityUpdate = true
+		self.pendingUsabilityUpdate = true
+		if updatePending then return end
+		updatePending = true
+		C_Timer.After(0, CooldownManagerUtils.RunScheduledReminderUpdate)
+		return
+	end
+
+	local buffFrame = self.reminderFrames.buff
+	local expiringFrame = self.reminderFrames.expiring
+	local hasBuffPower = buffFrame and buffFrame:IsShown() and buffFrame.hasPowerCheckIcons
+	local hasExpiringPower = expiringFrame and expiringFrame:IsShown() and expiringFrame.hasPowerCheckIcons
+	if not hasBuffPower and not hasExpiringPower then return end
+	local now = GetTime()
+	if self.lastPowerRefreshTime == now then return end
+	self.lastPowerRefreshTime = now
+	if hasBuffPower then self:RefreshVisibleIconPower("buff") end
+	if hasExpiringPower then self:RefreshVisibleIconPower("expiring") end
 end
 
 function CooldownManagerUtils:ScheduleGroupBuffUpdate()
@@ -5804,6 +6089,8 @@ function CooldownManagerUtils:OnActiveBuffCast(spellID, spellName, castTime)
 end
 
 function CooldownManagerUtils:OnPlayerSpellCast(spellID)
+	self.InvalidateAmmoCache()
+	self.InvalidateSpellCooldownCache()
 	if IsSecret(spellID) or type(spellID) ~= "number" then return end
 	local reactiveFamily = self.GetForeverReactiveAbilityFamily(spellID)
 	if reactiveFamily and reactiveFamily.dodgeWindow and self.targetDodgeState.time then
@@ -6060,6 +6347,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "GROUP_ROSTER_UPDATE" or event == "UNIT_CONNECTION" then
 		CooldownManagerUtils:ScheduleGroupBuffUpdate()
 	elseif event == "MINIMAP_UPDATE_TRACKING" then
+		CooldownManagerUtils.InvalidateMinimapTrackingCache()
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
 		wipe(presenceCache)
@@ -6074,6 +6362,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils.paladinAuraPresent = nil
 		paladinSealPresent, paladinSealExpiration = nil, nil
 		hunterAspectPresent, hunterAspectExpiration = nil, nil
+		CooldownManagerUtils.InvalidateMinimapTrackingCache()
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		local _, _, spellID = ...
@@ -6090,15 +6379,23 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "WEAPON_ENCHANT_CHANGED" then
 		CooldownManagerUtils:OnWeaponEnchantUpdate()
 	elseif event == "BAG_UPDATE_DELAYED" then
+		CooldownManagerUtils.InvalidateAmmoCache()
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "UNIT_INVENTORY_CHANGED" then
 		local unit = ...
-		if unit == "player" then CooldownManagerUtils:OnWeaponEnchantUpdate() end
+		if unit == "player" then
+			CooldownManagerUtils.InvalidateAmmoCache()
+			CooldownManagerUtils:OnWeaponEnchantUpdate()
+		end
 	elseif event == "EDIT_MODE_LAYOUTS_UPDATED" then
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+		CooldownManagerUtils.InvalidateAmmoCache()
 		CooldownManagerUtils:OnWeaponEnchantUpdate(true)
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		CooldownManagerUtils.InvalidateMinimapTrackingCache()
+		CooldownManagerUtils.InvalidateAmmoCache()
+		CooldownManagerUtils.InvalidateSpellCooldownCache()
 		CooldownManagerUtils:OnWeaponEnchantUpdate(true)
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
@@ -6107,6 +6404,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "SPELLS_CHANGED" then
+		CooldownManagerUtils.InvalidateMinimapTrackingCache()
 		CooldownManagerUtils:OnSpellsChanged()
 	elseif event == "COOLDOWN_VIEWER_DATA_LOADED" then
 		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
@@ -6115,8 +6413,15 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if CooldownManagerUtils.pendingSourceRefresh then CooldownManagerUtils:RefreshAvailableBuffs() end
 		CooldownManagerUtils.InvalidateViewerSpellStates()
 		CooldownManagerUtils:ScheduleReminderUpdate()
-	elseif event == "PLAYER_REGEN_DISABLED" or event == "SPELL_UPDATE_COOLDOWN" or event == "ACTIONBAR_UPDATE_USABLE" or event == "SPELL_UPDATE_USABLE" or event == "SPELL_ACTIVATION_OVERLAY_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_HIDE" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
-		if event == "SPELL_UPDATE_COOLDOWN" then CooldownManagerUtils:UpdateCooldownResetFamilies() end
+	elseif event == "ACTIONBAR_UPDATE_USABLE" or event == "SPELL_UPDATE_USABLE" then
+		CooldownManagerUtils:OnUsableUpdate()
+	elseif event == "SPELL_ACTIVATION_OVERLAY_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_HIDE" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" then
+		CooldownManagerUtils:ScheduleAbilityUpdate()
+	elseif event == "PLAYER_REGEN_DISABLED" or event == "SPELL_UPDATE_COOLDOWN" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
+		if event == "SPELL_UPDATE_COOLDOWN" then
+			CooldownManagerUtils.InvalidateSpellCooldownCache()
+			CooldownManagerUtils:UpdateCooldownResetFamilies()
+		end
 		if event == "PLAYER_REGEN_DISABLED" or event == "ADDON_RESTRICTION_STATE_CHANGED" then CooldownManagerUtils.InvalidateViewerSpellStates() end
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	else
