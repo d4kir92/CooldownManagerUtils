@@ -2384,7 +2384,7 @@ function CooldownManagerUtils.GetSpellBookSignature()
 				local itemInfo = C_SpellBook.GetSpellBookItemInfo(itemIndex, playerBank)
 				if itemInfo then
 					count = count + 1
-					hash = (hash * 31 + (tonumber(itemInfo.itemType) or 0) * 7 + (tonumber(itemInfo.actionID) or 0) + (tonumber(itemInfo.spellID) or 0) * 3) % 2147483629
+					hash = (hash * 31 + (tonumber(itemInfo.itemType) or 0) * 7 + (tonumber(itemInfo.actionID) or 0)) % 2147483629
 				end
 			end
 		end
