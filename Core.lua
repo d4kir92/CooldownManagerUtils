@@ -4510,9 +4510,37 @@ function CooldownManagerUtils.GetPaladinAuraState()
 	return false
 end
 
+CooldownManagerUtils.BUFF_TARGET_LEVEL_RANGE = 10
+function CooldownManagerUtils.GetEntryMinBuffLevel(entry)
+	if entry.minBuffLevel ~= nil then return entry.minBuffLevel or nil end
+	local getLevel = C_Spell and C_Spell.GetSpellLevelLearned or _G.GetSpellLevelLearned
+	local minLevel
+	if type(getLevel) == "function" then
+		for _, spellID in ipairs(entry.candidates) do
+			if CooldownManagerUtils.IsSpellRankKnown(spellID) then
+				local ok, level = pcall(getLevel, spellID)
+				if ok and not IsSecret(level) and type(level) == "number" and level > 0 and (not minLevel or level < minLevel) then minLevel = level end
+			end
+		end
+	end
+
+	entry.minBuffLevel = minLevel or false
+	return minLevel
+end
+
+function CooldownManagerUtils.IsUnitBuffLevelEligible(unit, entry)
+	if unit == "player" or not CooldownManagerUtils:IsForever() then return true end
+	local minLevel = CooldownManagerUtils.GetEntryMinBuffLevel(entry)
+	if not minLevel then return true end
+	local ok, level = pcall(UnitLevel, unit)
+	if not ok or IsSecret(level) or type(level) ~= "number" or level <= 0 then return true end
+	return level >= minLevel - CooldownManagerUtils.BUFF_TARGET_LEVEL_RANGE
+end
+
 function CooldownManagerUtils.GetUnitBuffState(unit, entry)
 	if GetUnitFlag(UnitIsConnected, unit) == false or GetUnitFlag(UnitIsDeadOrGhost, unit) == true or GetUnitFlag(UnitIsVisible, unit) == false then return "unchecked" end
 	if not CooldownManagerUtils.IsForeverBattleShoutUnitEligible(unit, entry) then return "unchecked" end
+	if not CooldownManagerUtils.IsUnitBuffLevelEligible(unit, entry) then return "unchecked" end
 	if not IsUnitInBuffRange(unit, entry) then return "unchecked" end
 	if entry.paladinBlessing then return GetUnitPaladinBlessingState(unit) end
 	local unknown = false
