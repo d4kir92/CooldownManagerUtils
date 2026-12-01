@@ -2316,6 +2316,7 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	local availableBuffsBySpellID = {}
 	wipe(availableBuffsByName)
 	weaponEnchantFallbackNames = nil
+	self.spellBookSignature = CooldownManagerUtils.GetSpellBookSignature()
 	self.classSpellCatalog = nil
 	self.activeBuffEntries = nil
 	LearnCurrentPlayerAuras()
@@ -2366,7 +2367,34 @@ function CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 	C_Timer.After(0, function()
 		CooldownManagerUtils.sourceRefreshScheduled = nil
 		CooldownManagerUtils:RefreshAvailableBuffs()
+		if CooldownManagerUtils.pendingSourceRefresh then CooldownManagerUtils:ScheduleReminderUpdate() end
 	end)
+end
+
+function CooldownManagerUtils.GetSpellBookSignature()
+	if not C_SpellBook or not C_SpellBook.GetSpellBookSkillLineInfo or not C_SpellBook.GetSpellBookItemInfo or not Enum or not Enum.SpellBookSpellBank then return end
+	local playerBank = Enum.SpellBookSpellBank.Player
+	local numSkillLines = type(C_SpellBook.GetNumSpellBookSkillLines) == "function" and C_SpellBook.GetNumSpellBookSkillLines() or 3
+	local hash, count = numSkillLines, 0
+	for skillLineIndex = 1, numSkillLines do
+		local skillLineInfo = C_SpellBook.GetSpellBookSkillLineInfo(skillLineIndex)
+		if skillLineInfo then
+			local firstItem = skillLineInfo.itemIndexOffset + 1
+			for itemIndex = firstItem, firstItem + skillLineInfo.numSpellBookItems - 1 do
+				local itemInfo = C_SpellBook.GetSpellBookItemInfo(itemIndex, playerBank)
+				if itemInfo then
+					count = count + 1
+					hash = (hash * 31 + (tonumber(itemInfo.itemType) or 0) * 7 + (tonumber(itemInfo.actionID) or 0) + (tonumber(itemInfo.spellID) or 0) * 3) % 2147483629
+				end
+			end
+		end
+	end
+
+	return count .. ":" .. hash
+end
+
+function CooldownManagerUtils:OnSpellsChanged()
+	if self.spellBookSignature == nil or self.spellBookSignature ~= CooldownManagerUtils.GetSpellBookSignature() then self:ScheduleAvailableBuffsRefresh() end
 end
 
 function CooldownManagerUtils:GetAvailableBuffs()
@@ -5562,6 +5590,7 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 end
 
 function CooldownManagerUtils:UpdateReminderBar()
+	if self.sourceRefreshScheduled and not self.availableBuffs then return end
 	self.SyncAuraInstances()
 	self:UpdateReminderBarType("buff")
 	self:UpdateReminderBarType("expiring")
@@ -6017,6 +6046,8 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
+	elseif event == "SPELLS_CHANGED" then
+		CooldownManagerUtils:OnSpellsChanged()
 	elseif event == "COOLDOWN_VIEWER_DATA_LOADED" then
 		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
