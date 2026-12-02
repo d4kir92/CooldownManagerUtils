@@ -328,22 +328,26 @@ local WEAPON_ENCHANT_FAMILIES = {
 		{
 			spells = {2828, 2829, 2830, 9900, 16138, 22756, 28891, 29452, 29453},
 			iconItems = {23529, 23528, 12404, 7964, 2871, 2863, 2862},
-			item = true
+			item = true,
+			weaponItem = true
 		},
 		{
 			spells = {3112, 3113, 3114, 9903, 16622, 34339, 34340},
 			iconItems = {28421, 28420, 12643, 7965, 3241, 3240, 3239},
-			item = true
+			item = true,
+			weaponItem = true
 		},
 		{
 			spells = {25117, 25119, 25121, 25122, 28898, 28019},
 			iconItems = {22522, 23123, 20749, 20750, 20746, 20744},
-			item = true
+			item = true,
+			weaponItem = true
 		},
 		{
 			spells = {25118, 25120, 25123, 28013},
 			iconItems = {22521, 20748, 20747, 20745},
-			item = true
+			item = true,
+			weaponItem = true
 		}
 	},
 	merged = {}
@@ -1042,13 +1046,7 @@ local function GetTemporaryWeaponEnchants()
 				elseif ok and type(list) == "table" then
 					for _, info in pairs(list) do
 						if type(info) == "table" and info.hasEnchant == true and info.enchantType ~= permanentType then
-							local source
-							if enchantTypes.Imbue ~= nil and info.enchantType == enchantTypes.Imbue then
-								source = "imbue"
-							elseif enchantTypes.Imbue ~= nil and info.enchantType == enchantTypes.Temporary then
-								source = "item"
-							end
-
+							local source = enchantTypes.Imbue ~= nil and (info.enchantType == enchantTypes.Temporary and "item" or "imbue") or nil
 							AddTemporaryWeaponEnchant(enchants, slotName, info.enchantID, info.timeLeft, source)
 						end
 					end
@@ -1235,7 +1233,7 @@ local function GetWeaponEnchantEntryKind(entry)
 	end
 
 	if family and family.shield then return "shield" end
-	if family and family.item then return "item" end
+	if family and family.weaponItem then return "item" end
 	return "weapon"
 end
 
@@ -4985,6 +4983,8 @@ function CooldownManagerUtils.ScheduleExpiryWarning(warningAt)
 	end)
 end
 
+CooldownManagerUtils.SHAMAN_SHIELD_EXTRA_SPELLS = {192106}
+CooldownManagerUtils.SHAMAN_SHIELD_NAME_SPELLS = {324, 192106, 408510, 52127}
 function CooldownManagerUtils.GetShamanShieldSpellLookup()
 	if CooldownManagerUtils.shamanShieldSpellLookup then return CooldownManagerUtils.shamanShieldSpellLookup end
 	local lookup = {}
@@ -4994,19 +4994,32 @@ function CooldownManagerUtils.GetShamanShieldSpellLookup()
 		end
 	end
 
+	for _, shieldSpellID in ipairs(CooldownManagerUtils.SHAMAN_SHIELD_EXTRA_SPELLS) do
+		lookup[shieldSpellID] = true
+	end
+
 	CooldownManagerUtils.shamanShieldSpellLookup = lookup
 	return lookup
 end
 
-function CooldownManagerUtils.IsShamanShieldSpell(spellID)
-	return type(spellID) == "number" and CooldownManagerUtils.GetShamanShieldSpellLookup()[spellID] == true
+function CooldownManagerUtils.IsShamanShieldName(spellName)
+	if type(spellName) ~= "string" then return false end
+	for _, shieldSpellID in ipairs(CooldownManagerUtils.SHAMAN_SHIELD_NAME_SPELLS) do
+		if spellName == GetSpellNameSafe(shieldSpellID) then return true end
+	end
+	return false
+end
+
+function CooldownManagerUtils.IsShamanShieldSpell(spellID, spellName)
+	if type(spellID) == "number" and CooldownManagerUtils.GetShamanShieldSpellLookup()[spellID] == true then return true end
+	return CooldownManagerUtils.IsShamanShieldName(spellName or GetSpellNameSafe(spellID))
 end
 
 CooldownManagerUtils.entryKindCache = setmetatable({}, {
 	__mode = "k"
 })
 
-CooldownManagerUtils.ENTRY_KIND_NAME_SPELLS = {324, 408510, 52127, 168, 7302, 6117, 30482}
+CooldownManagerUtils.ENTRY_KIND_NAME_SPELLS = {324, 192106, 408510, 52127, 168, 7302, 6117, 30482}
 function CooldownManagerUtils.GetEntryKind(entry)
 	local cache = CooldownManagerUtils.entryKindCache
 	local kind = cache[entry]
@@ -5036,8 +5049,7 @@ function CooldownManagerUtils.IsMageArmorEntry(entry)
 end
 
 function CooldownManagerUtils.ComputeShamanShieldEntry(entry)
-	if CooldownManagerUtils.IsShamanShieldSpell(entry.spellID) then return true end
-	if entry.name and (entry.name == GetSpellNameSafe(324) or entry.name == GetSpellNameSafe(408510) or entry.name == GetSpellNameSafe(52127)) then return true end
+	if CooldownManagerUtils.IsShamanShieldSpell(entry.spellID, entry.name) then return true end
 	for _, candidateSpellID in ipairs(entry.candidates) do
 		if CooldownManagerUtils.IsShamanShieldSpell(candidateSpellID) then return true end
 	end
@@ -5045,8 +5057,7 @@ function CooldownManagerUtils.ComputeShamanShieldEntry(entry)
 end
 
 function CooldownManagerUtils.GetShamanShieldState(selected)
-	local _, class = UnitClass("player")
-	if class ~= "SHAMAN" then return end
+	if CooldownManagerUtils.GetPlayerClass() ~= "SHAMAN" then return end
 	local unknown = false
 	if C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" then
 		for spellID in pairs(CooldownManagerUtils.GetShamanShieldSpellLookup()) do
@@ -5063,22 +5074,33 @@ function CooldownManagerUtils.GetShamanShieldState(selected)
 		end
 	end
 
-	local waterShield = CooldownManagerUtils:IsForever() and 408510 or 52127
-	for _, spellID in ipairs({324, waterShield}) do
-		if CooldownManagerUtils.FindReadableAuraByName("player", GetSpellNameSafe(spellID)) then return true end
+	local checkedNames = {}
+	for _, spellID in ipairs(CooldownManagerUtils.SHAMAN_SHIELD_NAME_SPELLS) do
+		local name = GetSpellNameSafe(spellID)
+		if name and not checkedNames[name] then
+			checkedNames[name] = true
+			if CooldownManagerUtils.FindReadableAuraByName("player", name) then return true end
+		end
 	end
 
+	local selectedUnknown = false
 	for spellID in pairs(selected) do
 		local entry = GetSavedEntry(spellID)
 		if entry and CooldownManagerUtils.IsShamanShieldEntry(entry) then
 			local present = GetAuraState(entry)
 			if present ~= nil then presenceCache[entry.spellID] = present end
 			if presenceCache[entry.spellID] == true then return true end
-			if presenceCache[entry.spellID] == nil then unknown = true end
+			if presenceCache[entry.spellID] == nil then selectedUnknown = true end
 		end
 	end
 
-	if unknown then return nil end
+	if not unknown then
+		CooldownManagerUtils.shamanShieldCastOnly = nil
+		return false
+	end
+
+	if CooldownManagerUtils.shamanShieldCastOnly then return true end
+	if selectedUnknown then return nil end
 	return false
 end
 
@@ -6253,16 +6275,16 @@ function CooldownManagerUtils.SyncAuraInstances()
 	end
 end
 
-function CooldownManagerUtils.GetExclusiveSpellFamily(spellID)
+function CooldownManagerUtils.GetExclusiveSpellFamily(spellID, spellName)
 	if IsHunterAspectSpell(spellID) then return "hunterAspect" end
 	if IsPaladinSealSpell(spellID) then return "paladinSeal" end
 	if CooldownManagerUtils.IsPaladinAuraSpell(spellID) then return "paladinAura" end
-	if CooldownManagerUtils.IsShamanShieldSpell(spellID) then return "shamanShield" end
+	if CooldownManagerUtils.IsShamanShieldSpell(spellID, spellName) then return "shamanShield" end
 	if CooldownManagerUtils.IsMageArmorSpell(spellID) then return "mageArmor" end
 end
 
 function CooldownManagerUtils.GetEntryExclusiveFamily(entry)
-	local family = CooldownManagerUtils.GetExclusiveSpellFamily(entry.spellID)
+	local family = CooldownManagerUtils.GetExclusiveSpellFamily(entry.spellID, entry.name)
 	for _, candidateSpellID in ipairs(entry.candidates) do
 		family = family or CooldownManagerUtils.GetExclusiveSpellFamily(candidateSpellID)
 	end
@@ -6270,7 +6292,7 @@ function CooldownManagerUtils.GetEntryExclusiveFamily(entry)
 end
 
 function CooldownManagerUtils:OnActiveBuffCast(spellID, spellName, castTime)
-	local castFamily = self.GetExclusiveSpellFamily(spellID)
+	local castFamily = self.GetExclusiveSpellFamily(spellID, spellName)
 	local changed = false
 	for _, entry in ipairs(self:GetAllActiveEntries()) do
 		if GetReadableAuraState(entry) == nil then
@@ -6333,9 +6355,13 @@ function CooldownManagerUtils:OnPlayerSpellCast(spellID)
 		changed = true
 	end
 
+	local castShamanShield = self.GetPlayerClass() == "SHAMAN" and self.IsShamanShieldSpell(spellID, spellName)
+	local matchedShamanShield = false
 	for selectedSpellID in pairs(self:GetProfile().selected) do
 		local entry = GetSavedEntry(selectedSpellID)
-		if entry and not entry.targetDebuff and CooldownManagerUtils.EntryMatchesSpell(entry, spellID, spellName) and (GetReadableAuraState(entry) == nil or (GetHitChargeAura(entry) and GetHitChargeAura(entry).castCharges)) then
+		local matchesCast = entry and not entry.targetDebuff and CooldownManagerUtils.EntryMatchesSpell(entry, spellID, spellName)
+		if castShamanShield and matchesCast and self.IsShamanShieldEntry(entry) then matchedShamanShield = true end
+		if matchesCast and (GetReadableAuraState(entry) == nil or (GetHitChargeAura(entry) and GetHitChargeAura(entry).castCharges)) then
 			presenceCache[entry.spellID] = true
 			changed = true
 			local groupState = groupBuffCache[entry.spellID]
@@ -6349,7 +6375,18 @@ function CooldownManagerUtils:OnPlayerSpellCast(spellID)
 				SetAuraExpiration(entry.spellID, duration and castTime + duration or nil)
 				ResetAuraCharges(entry)
 			end
+		elseif castShamanShield and entry and not matchesCast and self.IsShamanShieldEntry(entry) then
+			if presenceCache[entry.spellID] ~= false or auraChargeCache[entry.spellID] ~= nil then changed = true end
+			presenceCache[entry.spellID] = false
+			SetAuraExpiration(entry.spellID, nil)
+			auraChargeCache[entry.spellID] = nil
 		end
+	end
+
+	if castShamanShield then
+		local castOnly = not matchedShamanShield and true or nil
+		if self.shamanShieldCastOnly ~= castOnly then changed = true end
+		self.shamanShieldCastOnly = castOnly
 	end
 
 	if self:OnActiveBuffCast(spellID, spellName, castTime) then changed = true end
@@ -6570,6 +6607,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils.lastAuraInstanceSet = nil
 		CooldownManagerUtils.paladinBlessingPresent = nil
 		CooldownManagerUtils.paladinAuraPresent = nil
+		CooldownManagerUtils.shamanShieldCastOnly = nil
 		paladinSealPresent, paladinSealExpiration = nil, nil
 		hunterAspectPresent, hunterAspectExpiration = nil, nil
 		CooldownManagerUtils.InvalidateMinimapTrackingCache()
