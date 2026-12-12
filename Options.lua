@@ -359,3 +359,12 @@ CooldownManagerUtils:AddSlash("cmu", function(args)
 	end
 end)
 CooldownManagerUtils:AddSlash("cooldownmanagerutils", function() CooldownManagerUtils:ToggleOptions() end)
+if CooldownManagerUtils.RegisterBlizzOptions then
+	CooldownManagerUtils:RegisterBlizzOptions(function()
+		if not optionsWindow or not optionsWindow:IsShown() then
+			CooldownManagerUtils:ToggleOptions()
+		else
+			optionsWindow:Raise()
+		end
+	end)
+end
