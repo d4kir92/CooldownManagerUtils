@@ -22,7 +22,8 @@ local CATEGORY_DEFINITIONS = {
 	{key = "notLearned", localeKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", abilityLocaleKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", readOnly = true},
 	{key = "activeBuff", localeKey = "LID_ACTIVEBUFFS_CATEGORY_TRACKED", activeOnly = true},
 	{key = "activeDebuff", localeKey = "LID_ACTIVEDEBUFFS_CATEGORY_TRACKED", activeOnly = true},
-	{key = "activeBar", localeKey = "LID_TRACKEDBARS_CATEGORY", activeOnly = true}
+	{key = "activeBar", localeKey = "LID_TRACKEDBARS_CATEGORY", activeOnly = true},
+	{key = "enchantProc", localeKey = "LID_ACTIVEBUFFS_CATEGORY_ENCHANT_PROCS", activeOnly = true, enchantOnly = true}
 }
 
 local ACTIVE_TAB_ATLAS = "icon_trackedbuffs"
@@ -48,9 +49,18 @@ local dragPreview
 local addBuffWindow
 
 local function IsCategoryVisible(definition)
-	if customMode == "active" then return definition.activeOnly == true end
+	if customMode == "active" then
+		if definition.enchantOnly then return CooldownManagerUtils.HasOwnedEnchantProcs and CooldownManagerUtils:HasOwnedEnchantProcs() == true end
+		return definition.activeOnly == true
+	end
 	if definition.activeOnly then return false end
 	return not definition.buffOnly or customMode ~= "ability"
+end
+
+local function CanDropInCategory(definition, entry)
+	if not definition or definition.readOnly then return false end
+	if definition.enchantOnly then return entry ~= nil and entry.enchantProc ~= nil end
+	return true
 end
 
 local function IsValidCategory(key)
@@ -95,7 +105,7 @@ local function FinishDrag()
 	sourceButton:SetAlpha(1)
 	draggedButton = nil
 	CreateDragPreview():Hide()
-	if sourceEntry and sourceCategory and dropCategory then
+	if sourceEntry and sourceCategory and dropCategory and CanDropInCategory(dropCategory.definition, sourceEntry) then
 		local sourceIndex = FindEntryIndex(sourceCategory.entries, sourceEntry)
 		local targetIndex = dropEntry and FindEntryIndex(dropCategory.entries, dropEntry) or #dropCategory.entries + 1
 		if sourceIndex and targetIndex then
@@ -214,10 +224,27 @@ local function ShowRemoveActiveBuffDialog(entry)
 	StaticPopup_Show("COOLDOWN_MANAGER_UTILS_REMOVE_ACTIVE_BUFF", entry.name, nil, entry)
 end
 
+local function AddEnchantProcTooltip(tooltip, entry)
+	if not entry or not entry.enchantProc then return end
+	local sourceName = CooldownManagerUtils.GetEnchantProcSourceName and CooldownManagerUtils:GetEnchantProcSourceName(entry.enchantProc)
+	local locationText = CooldownManagerUtils.GetEnchantProcLocationText and CooldownManagerUtils:GetEnchantProcLocationText(entry.enchantProc)
+	if sourceName and locationText and locationText ~= "" then
+		tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_ENCHANTPROC_SOURCE"), sourceName) .. " (" .. locationText .. ")", 0.25, 0.85, 0.75, true)
+	elseif sourceName then
+		tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_ENCHANTPROC_SOURCE"), sourceName), 0.25, 0.85, 0.75, true)
+	elseif locationText and locationText ~= "" then
+		tooltip:AddLine(locationText, 0.25, 0.85, 0.75, true)
+	end
+end
+
 local function AddItemTooltipHint(tooltip, button)
 	if customMode == "active" then
-		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_TOOLTIP"), 0.8, 0.8, 0.8, true)
-		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_DRAG"), 0.5, 0.8, 1, true)
+		if button.category and button.category.key == "enchantProc" then
+			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ENCHANTPROCS_TOOLTIP"), 0.5, 0.8, 1, true)
+		else
+			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_TOOLTIP"), 0.8, 0.8, 0.8, true)
+			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_DRAG"), 0.5, 0.8, 1, true)
+		end
 	elseif button.category.readOnly then
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_REMINDERS_NOT_LEARNED_TOOLTIP"), 0.6, 0.6, 0.6, true)
 	else
@@ -258,7 +285,8 @@ local function CreateItemButton(parent, index)
 	end)
 	button:SetScript("OnEnter", function(self)
 		if not self.entry then return end
-		dropCategory = not self.category.readOnly and self.category or nil
+		local canDrop = draggedButton and CanDropInCategory(self.category.definition, draggedButton.entry)
+		dropCategory = canDrop and self.category or nil
 		dropEntry = dropCategory and self.entry or nil
 		if draggedButton then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -266,6 +294,7 @@ local function CreateItemButton(parent, index)
 		GameTooltip:SetSpellByID(displaySpellID)
 		if GameTooltip:NumLines() == 0 then GameTooltip:SetText(self.entry.name) end
 		GameTooltip:AddLine("ID: " .. tostring(displaySpellID), 0.5, 0.5, 0.5)
+		AddEnchantProcTooltip(GameTooltip, self.entry)
 		AddItemTooltipHint(GameTooltip, self)
 		if self.entry.custom and customMode ~= "active" then AddCustomBuffTooltip(GameTooltip) end
 		GameTooltip:Show()
@@ -291,7 +320,7 @@ local function CreateCategoryFrame(parent, definition, index)
 		end
 	end)
 	frame.Header:HookScript("OnEnter", function()
-		if draggedButton and not definition.readOnly then
+		if draggedButton and CanDropInCategory(definition, draggedButton.entry) then
 			dropCategory = categoryByKey[definition.key]
 			dropEntry = nil
 		elseif draggedButton then
@@ -312,7 +341,7 @@ local function CreateCategoryFrame(parent, definition, index)
 	frame.Container.Empty.Icon:SetAllPoints()
 	frame.Container.Empty.Icon:SetAtlas("cdm-empty")
 	frame.Container.Empty:SetScript("OnEnter", function()
-		if draggedButton and not definition.readOnly then
+		if draggedButton and CanDropInCategory(definition, draggedButton.entry) then
 			dropCategory = categoryByKey[definition.key]
 			dropEntry = nil
 		elseif draggedButton then
@@ -321,7 +350,7 @@ local function CreateCategoryFrame(parent, definition, index)
 		end
 	end)
 	frame.Container:SetScript("OnEnter", function()
-		if draggedButton and not definition.readOnly then
+		if draggedButton and CanDropInCategory(definition, draggedButton.entry) then
 			dropCategory = categoryByKey[definition.key]
 			dropEntry = nil
 		elseif draggedButton then
@@ -335,9 +364,17 @@ local function CreateCategoryFrame(parent, definition, index)
 end
 
 local function BuildActiveCategoryModels(byKey)
+	local tracked = {}
 	for _, entry in ipairs(CooldownManagerUtils:GetAllActiveEntries()) do
+		tracked[entry.spellID] = true
 		local key = entry.activeKind == "bar" and "activeBar" or entry.activeKind == "debuff" and "activeDebuff" or "activeBuff"
 		table.insert(byKey[key].entries, entry)
+	end
+
+	if byKey.enchantProc and CooldownManagerUtils.GetOwnedEnchantProcEntries then
+		for _, entry in ipairs(CooldownManagerUtils:GetOwnedEnchantProcEntries()) do
+			if not tracked[entry.spellID] then table.insert(byKey.enchantProc.entries, entry) end
+		end
 	end
 end
 
@@ -345,7 +382,7 @@ local function BuildCategoryModels()
 	local models = {}
 	local byKey = {}
 	for _, definition in ipairs(CATEGORY_DEFINITIONS) do
-		local model = {key = definition.key, entries = {}, readOnly = definition.readOnly}
+		local model = {key = definition.key, entries = {}, readOnly = definition.readOnly, definition = definition}
 		table.insert(models, model)
 		byKey[definition.key] = model
 	end

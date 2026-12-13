@@ -2021,6 +2021,14 @@ CooldownManagerUtils.FOREVER_MAGICAL_AWARENESS = 1297774
 CooldownManagerUtils.SOULSTONE_AURAS = {20707, 20762, 20763, 20764, 20765, 27239, 47883}
 CooldownManagerUtils.CREATE_SOULSTONE_SPELLS = {693, 20752, 20755, 20756, 20757, 27238, 47884}
 
+function CooldownManagerUtils.IsSoulstoneSpellID(spellID)
+	if type(spellID) ~= "number" then return false end
+	for _, candidateSpellID in ipairs(CooldownManagerUtils.SOULSTONE_AURAS) do
+		if candidateSpellID == spellID then return true end
+	end
+	return false
+end
+
 function CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	local _, class = UnitClass("player")
 	local spellID = CooldownManagerUtils.SOULSTONE_AURA
@@ -2407,8 +2415,8 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 		AddAvailableSpell(campfireSpellID, campfireSpellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	end
 	CooldownManagerUtils.AddAmmoEntry(availableBuffs, availableBuffsBySpellID)
+	CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	if self:IsForever() then
-		CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 		local censerSpellID = self.FOREVER_MAGICAL_AWARENESS
 		if GetReminderSpellInfo(censerSpellID) then
 			knownAuraSpells[censerSpellID] = knownAuraSpells[censerSpellID] or {candidates = {censerSpellID}}
@@ -3854,11 +3862,16 @@ local function ResetAuraCharges(entry)
 	} or nil
 end
 
-local function TrackAuraExpiration(entry, aura)
+local function TrackAuraExpiration(entry, aura, unit)
 	TrackAuraCharges(entry, aura)
 	local instanceID = aura.auraInstanceID
 	local harmfulAura = entry.harmful or not IsSecret(aura.isHarmful) and aura.isHarmful == true
-	if not harmfulAura and not IsSecret(instanceID) and type(instanceID) == "number" then CooldownManagerUtils.auraInstanceSpells[instanceID] = entry.spellID end
+	local isPlayerUnit = unit == nil or unit == "player"
+	if not isPlayerUnit and type(unit) == "string" then
+		local unitOK, sameUnit = pcall(UnitIsUnit, unit, "player")
+		isPlayerUnit = unitOK and not IsSecret(sameUnit) and sameUnit == true
+	end
+	if isPlayerUnit and not harmfulAura and not IsSecret(instanceID) and type(instanceID) == "number" then CooldownManagerUtils.auraInstanceSpells[instanceID] = entry.spellID end
 	local expirationTime, duration = aura.expirationTime, aura.duration
 	if IsSecret(expirationTime) or IsSecret(duration) then return end
 	if type(duration) == "number" and duration > 0 then GetLearnedAuras().durations[entry.spellID] = duration end
@@ -4559,30 +4572,46 @@ function CooldownManagerUtils.GetUnitBuffState(unit, entry)
 	return unknown and "unknown" or "missing"
 end
 
+function CooldownManagerUtils.IsPlayerSourceUnit(source)
+	if IsSecret(source) then return nil end
+	if source == nil or source == "player" then return true end
+	if type(source) ~= "string" then return false end
+	local unitOK, sameUnit = pcall(UnitIsUnit, source, "player")
+	if not unitOK or IsSecret(sameUnit) then return nil end
+	return sameUnit == true
+end
+
 function CooldownManagerUtils.GetSoulstoneState(entry)
 	local unknown = false
 	local getAura = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
+	local auraIDs = type(getAura) == "function" and CooldownManagerUtils.SOULSTONE_AURAS or {}
 	for _, unit in ipairs(GetGroupUnits() or {"player"}) do
 		if GetUnitFlag(UnitExists, unit) then
-			for _, spellID in ipairs(type(getAura) == "function" and CooldownManagerUtils.SOULSTONE_AURAS or {}) do
+			for _, spellID in ipairs(auraIDs) do
 				local ok, aura = pcall(getAura, unit, spellID)
 				if not ok or IsSecret(aura) then
 					unknown = true
 				elseif aura then
-					local source = aura.sourceUnit
-					if IsSecret(source) then
+					local isOwn = CooldownManagerUtils.IsPlayerSourceUnit(aura.sourceUnit)
+					if isOwn == nil then
 						unknown = true
-					elseif source == nil or source == "player" or (type(source) == "string" and UnitIsUnit(source, "player")) then
-						return true
+					elseif isOwn then
+						TrackAuraExpiration(entry, aura, unit)
+						return true, aura
 					end
 				end
 			end
 
-			if CooldownManagerUtils.FindReadableAuraByName(unit, entry.name, "HELPFUL|PLAYER") then return true end
+			local namedAura = CooldownManagerUtils.FindReadableAuraByName(unit, entry.name, "HELPFUL|PLAYER")
+			if namedAura then
+				TrackAuraExpiration(entry, namedAura, unit)
+				return true, namedAura
+			end
 		end
 	end
 
 	if unknown then return nil end
+	SetAuraExpiration(entry.spellID, nil)
 	return false
 end
 
@@ -5603,6 +5632,11 @@ function CooldownManagerUtils.CreateActiveBuffSpell(spellID)
 	local forever = CooldownManagerUtils:IsForever()
 	local maelstromAura = CooldownManagerUtils.FOREVER_MAELSTROM_AURA
 	if forever and spellName == GetSpellNameSafe(maelstromAura) then spellID = maelstromAura end
+	local enchantProc = CooldownManagerUtils.GetEnchantProcBySpellID and CooldownManagerUtils.GetEnchantProcBySpellID(spellID)
+	if enchantProc then spellID = enchantProc.spellID end
+	local _, playerClass = UnitClass("player")
+	local soulstone = playerClass == "WARLOCK" and CooldownManagerUtils.IsSoulstoneSpellID(spellID)
+	if soulstone then spellID = CooldownManagerUtils.SOULSTONE_AURA end
 	local spellInfo = GetReminderSpellInfo(spellID)
 	local kind = CooldownManagerUtils:GetActiveBuffKinds()[spellID]
 	return {
@@ -5610,7 +5644,9 @@ function CooldownManagerUtils.CreateActiveBuffSpell(spellID)
 		name = spellName,
 		iconID = spellInfo and spellInfo.iconID or 134400,
 		activeKind = kind or "buff",
-		harmful = kind == "debuff" or forever and spellID == CooldownManagerUtils.FOREVER_BOOSTED_REST
+		harmful = kind == "debuff" or forever and spellID == CooldownManagerUtils.FOREVER_BOOSTED_REST,
+		enchantProc = enchantProc,
+		soulstone = soulstone
 	}
 end
 
@@ -5628,12 +5664,21 @@ function CooldownManagerUtils:BuildActiveEntries()
 	local catalogRanks = self:GetClassSpellCatalog().ranks
 	for _, spellID in ipairs(self:GetActiveBuffList()) do
 		local spell = self.CreateActiveBuffSpell(spellID)
-		if spell and not seenNames[spell.name] then
+		if spell and (not spell.enchantProc or self:IsEnchantProcOwned(spell.enchantProc)) and not seenNames[spell.name] then
 			seenNames[spell.name] = true
 			spell.activeBuff = true
 			spell.candidates = {}
 			local seen = {}
 			AddCandidate(spell.candidates, seen, spell.spellID)
+			if spell.enchantProc then
+				for _, auraSpellID in ipairs(spell.enchantProc.auraSpellIDs) do
+					AddCandidate(spell.candidates, seen, auraSpellID)
+				end
+			elseif spell.soulstone then
+				for _, auraSpellID in ipairs(CooldownManagerUtils.SOULSTONE_AURAS) do
+					AddCandidate(spell.candidates, seen, auraSpellID)
+				end
+			end
 			for _, rankSpellID in ipairs(catalogRanks[spell.name] or {}) do
 				AddCandidate(spell.candidates, seen, rankSpellID)
 			end
@@ -5690,7 +5735,11 @@ end
 function CooldownManagerUtils:AddActiveBuff(spellID)
 	local spell = self.CreateActiveBuffSpell(spellID)
 	if not spell or self:IsActiveBuffTracked(spell.spellID, spell.name) then return false end
-	table.insert(self:GetActiveBuffList(), spell.spellID)
+	local list = self:GetActiveBuffList()
+	for _, existingID in ipairs(list) do
+		if existingID == spell.spellID then return false end
+	end
+	table.insert(list, spell.spellID)
 	local kinds = self:GetActiveBuffKinds()
 	if kinds[spell.spellID] == nil and self:GetSeenDebuffs()[spell.spellID] and not self:GetSeenAuras()[spell.spellID] then kinds[spell.spellID] = "debuff" end
 	self:OnActiveBuffsChanged()
@@ -5713,18 +5762,40 @@ end
 function CooldownManagerUtils:SetActiveBuffOrder(buffEntries, debuffEntries, barEntries)
 	local list = self:GetActiveBuffList()
 	local kinds = self:GetActiveBuffKinds()
+	local hiddenEnchants = {}
+	local hiddenKinds = {}
+	for _, spellID in ipairs(list) do
+		local enchantProc = self.GetEnchantProcBySpellID and self.GetEnchantProcBySpellID(spellID)
+		if enchantProc and not self:IsEnchantProcOwned(enchantProc) then
+			table.insert(hiddenEnchants, enchantProc.spellID)
+			hiddenKinds[enchantProc.spellID] = kinds[spellID] or kinds[enchantProc.spellID]
+		end
+	end
+
 	wipe(list)
 	wipe(kinds)
+	local seen = {}
 	local function AddEntries(entries, kind)
 		for _, entry in ipairs(entries or {}) do
-			table.insert(list, entry.spellID)
-			if kind then kinds[entry.spellID] = kind end
+			if not seen[entry.spellID] then
+				seen[entry.spellID] = true
+				table.insert(list, entry.spellID)
+				if kind then kinds[entry.spellID] = kind end
+			end
 		end
 	end
 
 	AddEntries(buffEntries)
 	AddEntries(debuffEntries, "debuff")
 	AddEntries(barEntries, "bar")
+	for _, spellID in ipairs(hiddenEnchants) do
+		if not seen[spellID] then
+			seen[spellID] = true
+			table.insert(list, spellID)
+			if hiddenKinds[spellID] then kinds[spellID] = hiddenKinds[spellID] end
+		end
+	end
+
 	self:OnActiveBuffsChanged()
 end
 
@@ -5757,6 +5828,11 @@ function CooldownManagerUtils:FindActiveBuffSpells(query)
 
 		local _, class = UnitClass("player")
 		if class == "SHAMAN" then Add(self.FOREVER_MAELSTROM_AURA, needle) end
+		if self.GetOwnedEnchantProcEntries then
+			for _, entry in ipairs(self:GetOwnedEnchantProcEntries()) do
+				Add(entry.spellID, needle)
+			end
+		end
 	end
 
 	for seenSpellID in pairs(self:GetSeenAuras()) do
@@ -5957,7 +6033,7 @@ function CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geomet
 	frame.auraLayoutPadding = geometry.padding
 	frame.auraLayoutHorizontal = geometry.horizontal
 	frame.auraLayoutDebuff = frame.auraContainerHasDebuffGroup
-	pcall(function()
+	local ok = pcall(function()
 		container:ClearAllPoints()
 		container:SetPoint(point, frame, point, 0, 0)
 		container:SetScale(geometry.scale)
@@ -5979,8 +6055,8 @@ function CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geomet
 
 		UpdateGroup(CooldownManagerUtils.ACTIVE_CONTAINER_GROUP, false)
 		if frame.auraContainerHasDebuffGroup then UpdateGroup(CooldownManagerUtils.ACTIVE_DEBUFF_CONTAINER_GROUP, true) end
-		frame.auraContainerFilterDirty = nil
 	end)
+	if ok then frame.auraContainerFilterDirty = nil end
 end
 
 function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
@@ -6559,7 +6635,12 @@ if IsSupportedClient() then
 	eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 	pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_CONNECTION")
 	pcall(eventFrame.RegisterEvent, eventFrame, "WEAPON_ENCHANT_CHANGED")
-	if CooldownManagerUtils.UsesAmmo() then pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_DELAYED") end
+	if CooldownManagerUtils.UsesAmmo() or CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_DELAYED") end
+	if CooldownManagerUtils:IsForever() then
+		pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_OPENED")
+		pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_CLOSED")
+		pcall(eventFrame.RegisterEvent, eventFrame, "PLAYERBANKSLOTS_CHANGED")
+	end
 	pcall(eventFrame.RegisterEvent, eventFrame, "ACTIONBAR_UPDATE_USABLE")
 	pcall(eventFrame.RegisterEvent, eventFrame, "SPELL_UPDATE_USABLE")
 	pcall(eventFrame.RegisterEvent, eventFrame, "SPELL_ACTIVATION_OVERLAY_SHOW")
@@ -6626,25 +6707,36 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 	elseif event == "WEAPON_ENCHANT_CHANGED" then
 		CooldownManagerUtils:OnWeaponEnchantUpdate()
+		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 	elseif event == "BAG_UPDATE_DELAYED" then
 		CooldownManagerUtils.InvalidateAmmoCache()
+		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 		CooldownManagerUtils:ScheduleReminderUpdate()
+	elseif event == "BANKFRAME_OPENED" then
+		if CooldownManagerUtils.OnBankFrameChanged then CooldownManagerUtils:OnBankFrameChanged(true) end
+	elseif event == "BANKFRAME_CLOSED" then
+		if CooldownManagerUtils.OnBankFrameChanged then CooldownManagerUtils:OnBankFrameChanged(false) end
+	elseif event == "PLAYERBANKSLOTS_CHANGED" then
+		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 	elseif event == "UNIT_INVENTORY_CHANGED" then
 		local unit = ...
 		if unit == "player" then
 			CooldownManagerUtils.InvalidateAmmoCache()
 			CooldownManagerUtils:OnWeaponEnchantUpdate()
+			if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 		end
 	elseif event == "EDIT_MODE_LAYOUTS_UPDATED" then
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
 		CooldownManagerUtils.InvalidateAmmoCache()
 		CooldownManagerUtils:OnWeaponEnchantUpdate(true)
+		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		CooldownManagerUtils.InvalidateMinimapTrackingCache()
 		CooldownManagerUtils.InvalidateAmmoCache()
 		CooldownManagerUtils.InvalidateSpellCooldownCache()
 		CooldownManagerUtils:OnWeaponEnchantUpdate(true)
+		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 		CooldownManagerUtils:ScheduleEditModeLayoutCheck()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "PLAYER_SPECIALIZATION_CHANGED" then

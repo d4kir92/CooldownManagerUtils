@@ -48,5 +48,6 @@ locale\zhTW.lua
 profiler.lua
 Core.lua
 TrackedBars.lua
+EnchantProcs.lua
 Settings.lua
 Options.lua
