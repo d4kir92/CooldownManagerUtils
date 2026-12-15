@@ -415,12 +415,21 @@ CooldownManagerUtils.foreverReactiveAbilityFamilies = {
 		{
 			spells = {17364},
 			cooldownReset = true
+		},
+		{
+			spells = {408505},
+			instantCastSpell = 403,
+			stackAura = 408505,
+			minStacks = 5,
+			allowPassive = true,
+			alwaysUsableGlow = true
 		}
 	}
 }
 
 CooldownManagerUtils.cooldownResetState = {}
 CooldownManagerUtils.targetDodgeState = {}
+CooldownManagerUtils.reactivePresenceCache = {}
 CooldownManagerUtils.foreverWarriorDebuffs = {6343, 1160}
 
 local MINIMAP_TRACKING_SPELLS = {
@@ -1445,7 +1454,8 @@ function CooldownManagerUtils.AddForeverReactiveAbilityMappings(knownAuraSpells,
 		local mapping = {
 			candidates = {},
 			seen = {},
-			reactiveAbility = true
+			reactiveAbility = true,
+			allowPassive = family.allowPassive == true
 		}
 
 		for _, spellID in ipairs(family.spells) do
@@ -1491,7 +1501,7 @@ local function IsPlayerBuffSpell(spellID, baseSpellID, knownAuraSpells)
 	if MINIMAP_TRACKING_SPELLS[spellID] or MINIMAP_TRACKING_SPELLS[baseSpellID] then return true end
 	if spellID == 1283391 or baseSpellID == 1283391 then return true end -- Campfire Nearby (passive aura)
 	local customMapping = knownAuraSpells[spellID] or knownAuraSpells[baseSpellID]
-	if customMapping and customMapping.custom then return true end
+	if customMapping and (customMapping.custom or customMapping.allowPassive) then return true end
 	if GetSpellPredicate(C_Spell.IsSpellPassive, spellID) then return false end
 	if knownAuraSpells[spellID] or knownAuraSpells[baseSpellID] then return true end
 	if IsLearnedBuffSpell(spellID) or IsLearnedBuffSpell(baseSpellID) then return true end
@@ -1689,6 +1699,7 @@ local function AddKnownAuraSources(knownAuraSources, unlearnedAuraSources, learn
 			local knownOK, result = pcall(isSpellKnown, spellID, playerBank, true)
 			if knownOK and not IsSecret(result) and type(result) == "boolean" then isKnown = result end
 			if isKnown == false then isKnown = CooldownManagerUtils.AddKnownSpellRanks(spellID, knownAuraSpells[spellID]) end
+			if isKnown == false and knownAuraSpells[spellID] and knownAuraSpells[spellID].allowPassive then isKnown = CooldownManagerUtils.IsForeverPassiveTalentLearned(spellID) end
 		end
 
 		if type(isKnown) == "boolean" and (isKnown or unlearnedAuraSources[spellID]) then AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID, isKnown) end
@@ -2073,6 +2084,7 @@ function CooldownManagerUtils:RemoveCustomBuff(entry)
 	for _, spellID in ipairs(removed) do
 		customBuffs[spellID] = nil
 		presenceCache[spellID] = nil
+		CooldownManagerUtils.reactivePresenceCache[spellID] = nil
 	end
 
 	self:RefreshAvailableBuffs()
@@ -2202,6 +2214,7 @@ function CooldownManagerUtils:SetReminderSelected(spellID, selected)
 	else
 		profile.selected[spellID] = nil
 		presenceCache[spellID] = nil
+		CooldownManagerUtils.reactivePresenceCache[spellID] = nil
 	end
 
 	self:UpdateReminderBar()
@@ -2278,6 +2291,7 @@ function CooldownManagerUtils:MigrateReminderSelection(availableBuffsBySpellID)
 		selected[oldSpellID] = nil
 		layout[oldSpellID] = nil
 		presenceCache[oldSpellID] = nil
+		CooldownManagerUtils.reactivePresenceCache[oldSpellID] = nil
 	end
 end
 
@@ -3992,10 +4006,139 @@ function CooldownManagerUtils.IsCooldownResetActive(family)
 	return false
 end
 
+function CooldownManagerUtils.HasSpellBookSpellName(spellName)
+	if not C_SpellBook or not C_SpellBook.GetSpellBookSkillLineInfo or not C_SpellBook.GetSpellBookItemInfo or not Enum or not Enum.SpellBookSpellBank or not Enum.SpellBookItemType then return false end
+	local playerBank = Enum.SpellBookSpellBank.Player
+	local spellType = Enum.SpellBookItemType.Spell
+	local generalLine = Enum.SpellBookSkillLineIndex and Enum.SpellBookSkillLineIndex.General or 1
+	local numSkillLines = type(C_SpellBook.GetNumSpellBookSkillLines) == "function" and C_SpellBook.GetNumSpellBookSkillLines() or 3
+	for skillLineIndex = 1, numSkillLines do
+		local skillLineInfo = skillLineIndex ~= generalLine and C_SpellBook.GetSpellBookSkillLineInfo(skillLineIndex)
+		if skillLineInfo and not skillLineInfo.isGuild then
+			local firstItem = skillLineInfo.itemIndexOffset + 1
+			for itemIndex = firstItem, firstItem + skillLineInfo.numSpellBookItems - 1 do
+				local itemInfo = C_SpellBook.GetSpellBookItemInfo(itemIndex, playerBank)
+				if itemInfo and itemInfo.itemType == spellType and not itemInfo.isOffSpec and (GetSpellNameSafe(itemInfo.spellID) == spellName or GetSpellNameSafe(itemInfo.actionID) == spellName) then return true end
+			end
+		end
+	end
+	return false
+end
+
+function CooldownManagerUtils.TraitNodeMatchesSpellName(configID, nodeID, spellName)
+	local nodeOK, nodeInfo = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+	local activeRank = nodeOK and type(nodeInfo) == "table" and (nodeInfo.activeRank or nodeInfo.ranksPurchased)
+	if type(activeRank) ~= "number" or activeRank <= 0 or type(nodeInfo.entryIDs) ~= "table" then return false end
+	local activeEntryID = type(nodeInfo.activeEntry) == "table" and nodeInfo.activeEntry.entryID or nil
+	for _, entryID in ipairs(nodeInfo.entryIDs) do
+		if not activeEntryID or activeEntryID == entryID then
+			local entryOK, entryInfo = pcall(C_Traits.GetEntryInfo, configID, entryID)
+			local definitionID = entryOK and type(entryInfo) == "table" and entryInfo.definitionID
+			if type(definitionID) == "number" then
+				local definitionOK, definitionInfo = pcall(C_Traits.GetDefinitionInfo, definitionID)
+				local talentSpellID = definitionOK and type(definitionInfo) == "table" and definitionInfo.spellID
+				if talentSpellID and GetSpellNameSafe(talentSpellID) == spellName then return true end
+			end
+		end
+	end
+	return false
+end
+
+function CooldownManagerUtils.HasTraitTalentName(spellName)
+	if not C_ClassTalents or type(C_ClassTalents.GetActiveConfigID) ~= "function" or not C_Traits or type(C_Traits.GetConfigInfo) ~= "function" or type(C_Traits.GetTreeNodes) ~= "function" or type(C_Traits.GetNodeInfo) ~= "function" or type(C_Traits.GetEntryInfo) ~= "function" or type(C_Traits.GetDefinitionInfo) ~= "function" then return false end
+	local configOK, configID = pcall(C_ClassTalents.GetActiveConfigID)
+	if not configOK or IsSecret(configID) or type(configID) ~= "number" then return false end
+	local infoOK, configInfo = pcall(C_Traits.GetConfigInfo, configID)
+	if not infoOK or type(configInfo) ~= "table" or type(configInfo.treeIDs) ~= "table" then return false end
+	for _, treeID in ipairs(configInfo.treeIDs) do
+		local nodesOK, nodeIDs = pcall(C_Traits.GetTreeNodes, treeID)
+		if nodesOK and type(nodeIDs) == "table" then
+			for _, nodeID in ipairs(nodeIDs) do
+				if CooldownManagerUtils.TraitNodeMatchesSpellName(configID, nodeID, spellName) then return true end
+			end
+		end
+	end
+	return false
+end
+
+function CooldownManagerUtils.HasSpecializationTalentName(spellName)
+	local getTalentInfo = C_SpecializationInfo and C_SpecializationInfo.GetTalentInfo
+	if type(getTalentInfo) ~= "function" then return false end
+	local _, _, classID = UnitClass("player")
+	local getSpecCount = C_SpecializationInfo.GetNumSpecializationsForClassID
+	local specCount = type(getSpecCount) == "function" and classID and getSpecCount(classID) or type(GetNumTalentTabs) == "function" and GetNumTalentTabs() or 3
+	local groupIndex = type(C_SpecializationInfo.GetActiveSpecGroup) == "function" and C_SpecializationInfo.GetActiveSpecGroup() or nil
+	for specializationIndex = 1, specCount do
+		local talentCount = type(GetNumTalents) == "function" and GetNumTalents(specializationIndex) or 100
+		if type(talentCount) ~= "number" then talentCount = 100 end
+		for talentIndex = 1, talentCount do
+			local talentOK, talentInfo = pcall(getTalentInfo, {
+				specializationIndex = specializationIndex,
+				talentIndex = talentIndex,
+				isInspect = false,
+				isPet = false,
+				groupIndex = groupIndex
+			})
+
+			if talentOK and type(talentInfo) == "table" then
+				local learned = type(talentInfo.known) == "boolean" and talentInfo.known or type(talentInfo.rank) == "number" and talentInfo.rank > 0
+				if learned and (talentInfo.name == spellName or GetSpellNameSafe(talentInfo.spellID) == spellName) then return true end
+			elseif type(GetNumTalents) ~= "function" then
+				break
+			end
+		end
+	end
+	return false
+end
+
+function CooldownManagerUtils.IsForeverPassiveTalentLearned(spellID)
+	if CooldownManagerUtils.IsSpellRankKnown(spellID) then return true end
+	local spellName = GetSpellNameSafe(spellID)
+	if not spellName then return false end
+	if CooldownManagerUtils.HasSpellBookSpellName(spellName) or CooldownManagerUtils.HasTraitTalentName(spellName) or CooldownManagerUtils.HasSpecializationTalentName(spellName) then return true end
+	if C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" and not IsAuraSecretNow(spellID) then
+		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, spellID)
+		if ok and not IsSecret(aura) and aura ~= nil then return true end
+	end
+	return false
+end
+
+function CooldownManagerUtils.GetInstantCastStackProcState(family)
+	if not family then return false end
+	local auraSpellID = family.stackAura
+	if auraSpellID and C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" and not IsAuraSecretNow(auraSpellID) then
+		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, auraSpellID)
+		if ok and not IsSecret(aura) then
+			if aura == nil then return false end
+			local stacks = aura.applications
+			if not IsSecret(stacks) and type(stacks) == "number" then return stacks >= (family.minStacks or 5) end
+		end
+	end
+
+	local castSpellID = family.instantCastSpell
+	if not castSpellID or not C_Spell or type(C_Spell.GetSpellInfo) ~= "function" then return false end
+	local spellName = GetSpellNameSafe(castSpellID)
+	local spellInfo
+	if spellName then
+		local ok, info = pcall(C_Spell.GetSpellInfo, spellName)
+		if ok and not IsSecret(info) and type(info) == "table" then spellInfo = info end
+	end
+
+	if not spellInfo then
+		local ok, info = pcall(C_Spell.GetSpellInfo, castSpellID)
+		if ok and not IsSecret(info) and type(info) == "table" then spellInfo = info end
+	end
+
+	local castTime = spellInfo and spellInfo.castTime
+	if not IsSecret(castTime) and type(castTime) == "number" then return castTime == 0 end
+	return false
+end
+
 function CooldownManagerUtils.GetReactiveAbilityState(entry)
 	local family = CooldownManagerUtils.GetForeverReactiveAbilityFamily(entry.spellID)
 	if family then
 		if family.cooldownReset then return CooldownManagerUtils.IsCooldownResetActive(family) end
+		if family.instantCastSpell then return CooldownManagerUtils.GetInstantCastStackProcState(family) end
 		if family.execute or family.readyOnly then return CooldownManagerUtils.GetTargetAbilityState(entry, family) end
 	end
 
@@ -5274,8 +5417,8 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					skipOverrides = true
 				elseif entry.reactiveAbility then
 					local present, alpha = CooldownManagerUtils.GetReactiveAbilityState(entry)
-					if present ~= nil then presenceCache[entry.spellID] = present end
-					show = presenceCache[entry.spellID] == true
+					if present ~= nil then CooldownManagerUtils.reactivePresenceCache[entry.spellID] = present end
+					show = CooldownManagerUtils.reactivePresenceCache[entry.spellID] == true
 					visibilityAlphas[entry] = alpha
 					skipOverrides = true
 				elseif entry.minimapTracking then
@@ -5470,13 +5613,15 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			local visibilityAlpha = visibilityAlphas[entry]
 			icon.Cooldown.useVisibilityAlpha = not editModeActive and (IsSecret(visibilityAlpha) or visibilityAlpha ~= nil)
 			icon.Cooldown.visibilityAlpha = visibilityAlpha
+			local reactiveFamily = entry.reactiveAbility and CooldownManagerUtils.GetForeverReactiveAbilityFamily(entry.spellID) or nil
+			local skipCooldownPower = entry.ammo or reactiveFamily and reactiveFamily.instantCastSpell ~= nil
 			if expiring then
 				icon.Cooldown.displayTime = 0
 				icon:SetAlpha(1)
 				icon.Cooldown:SetAlpha(1)
 				icon.Cooldown:SetHideCountdownNumbers(false)
 				icon.Cooldown:SetCooldown(expiring.expirationTime - expiring.duration, expiring.duration)
-			elseif entry.ammo then
+			elseif skipCooldownPower then
 				icon.Cooldown.displayTime = 0
 				icon:SetAlpha(1)
 				icon.Cooldown:Clear()
@@ -5486,7 +5631,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 
 			icon.Texture:SetTexture(entry.iconID)
 			local desatBase = previewPresent or onCooldown or false
-			local checkPower = not entry.ammo and not desatBase
+			local checkPower = not skipCooldownPower and not desatBase
 			local insufficientPower = checkPower and CooldownManagerUtils.HasInsufficientPower(displaySpellID) or false
 			icon.desatBase = desatBase
 			icon.desatCheckPower = checkPower
@@ -5501,11 +5646,12 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			icon.spellID = displaySpellID
 			local groupState = groupBuffCache[entry.spellID]
 			local ammoCount = entry.ammo and entry.ammoCount
-			icon.GroupCount:SetText(entry.tankOnly and "Tank" or ammoCount or groupState and (groupState.have .. "/" .. groupState.total) or "")
-			icon.GroupCount:SetShown(entry.tankOnly or ammoCount ~= nil or groupState ~= nil)
+			local stackBadge = reactiveFamily and reactiveFamily.minStacks
+			icon.GroupCount:SetText(entry.tankOnly and "Tank" or ammoCount or stackBadge or groupState and (groupState.have .. "/" .. groupState.total) or "")
+			icon.GroupCount:SetShown(entry.tankOnly or ammoCount ~= nil or stackBadge ~= nil or groupState ~= nil)
 			icon:Show()
 			local glow = (editModeActive or visibilityAllowed) and frame.showGlow and not previewPresent and not onCooldown and not expiring
-			if entry.reactiveAbility and not editModeActive then glow = glow and (CooldownManagerUtils.IsReactiveSpellUsable(displaySpellID) or CooldownManagerUtils.IsTargetDodgeActive(CooldownManagerUtils.GetForeverReactiveAbilityFamily(entry.spellID))) end
+			if entry.reactiveAbility and not editModeActive then glow = glow and (reactiveFamily and reactiveFamily.alwaysUsableGlow or CooldownManagerUtils.IsReactiveSpellUsable(displaySpellID) or CooldownManagerUtils.IsTargetDodgeActive(reactiveFamily)) end
 			if glow then glowingSpells[entry.spellID] = true end
 			CooldownManagerUtils.UpdateIconGlow(icon, glow, not previousGlowingSpells[entry.spellID], cooldownSecret, cooldownSecretIsZero)
 		end
@@ -6466,7 +6612,11 @@ function CooldownManagerUtils:OnPlayerSpellCast(spellID)
 	end
 
 	if self:OnActiveBuffCast(spellID, spellName, castTime) then changed = true end
-	if changed then self:ScheduleReminderUpdate() end
+	if changed then
+		self:ScheduleReminderUpdate()
+	elseif self:NeedsAbilityBarUpdate() then
+		self:ScheduleAbilityUpdate()
+	end
 end
 
 function CooldownManagerUtils:OnPlayerCombatEvent(action, schoolMask)
@@ -6650,6 +6800,7 @@ if IsSupportedClient() then
 	pcall(eventFrame.RegisterEvent, eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 	pcall(eventFrame.RegisterEvent, eventFrame, "EDIT_MODE_LAYOUTS_UPDATED")
 	if CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "UPDATE_EXHAUSTION") end
+	if CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_TALENT_UPDATE") end
 end
 
 eventFrame:SetScript("OnEvent", function(_, event, ...)
@@ -6679,6 +6830,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
 		wipe(presenceCache)
+		wipe(CooldownManagerUtils.reactivePresenceCache)
 		wipe(groupBuffCache)
 		wipe(auraExpirationCache)
 		wipe(auraChargeCache)
