@@ -38,9 +38,11 @@ local function CreateTrackedBar(frame, index)
 	bar.Time = bar.Status:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	bar.Time:SetPoint("RIGHT", -5, 0)
 	bar.Time:SetJustifyH("RIGHT")
+	bar.timeBaseFont, bar.timeBaseSize, bar.timeBaseFlags = bar.Time:GetFont()
 	bar.Name:SetPoint("RIGHT", bar.Time, "LEFT", -4, 0)
 	bar.Count = bar:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
 	bar.Count:SetPoint("BOTTOMRIGHT", bar.Icon, "BOTTOMRIGHT", -1, 1)
+	bar.countBaseFont, bar.countBaseSize, bar.countBaseFlags = bar.Count:GetFont()
 	bar:SetScript("OnEnter", function(self)
 		if not self.spellID or self:GetParent().showTooltips == false then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -105,11 +107,21 @@ function CooldownManagerUtils.UpdateTrackedBarFrame(frame, visibilityAllowed)
 	local spacing = math.max(geometry.padding, 0)
 	local growUp = geometry.forward == false
 	local count = 0
+	local cooldownTextScale = CooldownManagerUtils.GetCooldownTextScale and CooldownManagerUtils:GetCooldownTextScale() or 1
+	local countTextScale = CooldownManagerUtils.GetCountTextScale and CooldownManagerUtils:GetCountTextScale() or 1
 	for _, entry in ipairs(CooldownManagerUtils:GetTrackedBarEntries()) do
 		local present, aura = CooldownManagerUtils.GetEntryAuraState(entry)
 		if editMode or present == true then
 			count = count + 1
 			local bar = frame.trackedBars[count] or CreateTrackedBar(frame, count)
+			if bar.appliedCooldownScale ~= cooldownTextScale and bar.timeBaseFont and bar.timeBaseSize then
+				bar.Time:SetFont(bar.timeBaseFont, math.max(6, math.floor(bar.timeBaseSize * cooldownTextScale + 0.5)), bar.timeBaseFlags)
+				bar.appliedCooldownScale = cooldownTextScale
+			end
+			if bar.appliedCountScale ~= countTextScale and bar.countBaseFont and bar.countBaseSize then
+				bar.Count:SetFont(bar.countBaseFont, math.max(6, math.floor(bar.countBaseSize * countTextScale + 0.5)), bar.countBaseFlags)
+				bar.appliedCountScale = countTextScale
+			end
 			bar:SetScale(scale)
 			bar:ClearAllPoints()
 			local offset = (count - 1) * (BAR_HEIGHT * scale + spacing) / scale

@@ -3488,6 +3488,90 @@ local function SetupAddonEditModeFrame(frame)
 	ApplyReminderSettings(frame)
 end
 
+CooldownManagerUtils.COOLDOWN_TEXT_FONT_NAME = "CooldownManagerUtilsCooldownFont"
+CooldownManagerUtils.COUNT_TEXT_FONT_NAME = "CooldownManagerUtilsCountFont"
+
+function CooldownManagerUtils.GetBaseCountdownFontInfo()
+	local info = CooldownManagerUtils.baseCountdownFontInfo
+	if info then return info.path, info.size, info.flags, info.source end
+	local source = _G[ICON_COUNTDOWN_FONT] or _G.NumberFontNormal
+	local path, size, flags
+	if source and type(source.GetFont) == "function" then path, size, flags = source:GetFont() end
+	if type(path) ~= "string" or path == "" then path = "Fonts\\FRIZQT__.TTF" end
+	if type(size) ~= "number" or size <= 0 then size = 20 end
+	if type(flags) ~= "string" then flags = "OUTLINE" end
+	CooldownManagerUtils.baseCountdownFontInfo = {
+		path = path,
+		size = size,
+		flags = flags,
+		source = source
+	}
+	return path, size, flags, source
+end
+
+function CooldownManagerUtils.EnsureTextFonts()
+	local path, baseSize, flags, source = CooldownManagerUtils.GetBaseCountdownFontInfo()
+	local cooldownScale = CooldownManagerUtils.GetCooldownTextScale and CooldownManagerUtils:GetCooldownTextScale() or 1
+	local countScale = CooldownManagerUtils.GetCountTextScale and CooldownManagerUtils:GetCountTextScale() or 1
+	local cooldownSize = math.max(6, math.floor(baseSize * cooldownScale + 0.5))
+	local countSize = math.max(6, math.floor(GROUP_COUNT_FONT_SIZE * countScale + 0.5))
+	if type(CreateFont) == "function" then
+		local cooldownFont = _G[CooldownManagerUtils.COOLDOWN_TEXT_FONT_NAME]
+		if not cooldownFont then
+			cooldownFont = CreateFont(CooldownManagerUtils.COOLDOWN_TEXT_FONT_NAME)
+			if source and cooldownFont.CopyFontObject then cooldownFont:CopyFontObject(source) end
+		end
+		if cooldownFont and cooldownFont.SetFont then cooldownFont:SetFont(path, cooldownSize, flags) end
+		local countFont = _G[CooldownManagerUtils.COUNT_TEXT_FONT_NAME]
+		if not countFont then
+			countFont = CreateFont(CooldownManagerUtils.COUNT_TEXT_FONT_NAME)
+			if source and countFont.CopyFontObject then countFont:CopyFontObject(source) end
+		end
+		if countFont and countFont.SetFont then countFont:SetFont(path, countSize, flags) end
+		return cooldownFont, countFont, path, cooldownSize, countSize, flags
+	end
+	return nil, nil, path, cooldownSize, countSize, flags
+end
+
+function CooldownManagerUtils.ApplyCooldownFont(cooldown)
+	if not cooldown then return end
+	local cooldownFont, _, path, cooldownSize, _, flags = CooldownManagerUtils.EnsureTextFonts()
+	local fontName = cooldownFont and CooldownManagerUtils.COOLDOWN_TEXT_FONT_NAME or (_G[ICON_COUNTDOWN_FONT] and ICON_COUNTDOWN_FONT or nil)
+	if fontName and type(cooldown.SetCountdownFont) == "function" then pcall(cooldown.SetCountdownFont, cooldown, fontName) end
+	if type(cooldown.GetRegions) ~= "function" then return end
+	local ok, regions = pcall(function() return {cooldown:GetRegions()} end)
+	if not ok or type(regions) ~= "table" then return end
+	for _, region in ipairs(regions) do
+		local isFont = region and (not region.IsForbidden or not region:IsForbidden()) and type(region.GetObjectType) == "function" and region:GetObjectType() == "FontString"
+		if isFont and cooldownFont and type(region.SetFontObject) == "function" then
+			pcall(region.SetFontObject, region, cooldownFont)
+		elseif isFont and type(region.SetFont) == "function" then
+			pcall(region.SetFont, region, path, cooldownSize, flags)
+		end
+	end
+end
+
+function CooldownManagerUtils.ApplyCountFont(fontString)
+	if not fontString then return end
+	local _, countFont, path, _, countSize, flags = CooldownManagerUtils.EnsureTextFonts()
+	if countFont and type(fontString.SetFontObject) == "function" then
+		pcall(fontString.SetFontObject, fontString, countFont)
+	elseif type(fontString.SetFont) == "function" then
+		pcall(fontString.SetFont, fontString, path, countSize, flags)
+	end
+end
+
+function CooldownManagerUtils:UpdateTextScales()
+	CooldownManagerUtils.EnsureTextFonts()
+	for _, frame in pairs(self.reminderFrames) do
+		for _, icon in ipairs(frame.icons or {}) do
+			if icon.Cooldown then CooldownManagerUtils.ApplyCooldownFont(icon.Cooldown) end
+			if icon.GroupCount then CooldownManagerUtils.ApplyCountFont(icon.GroupCount) end
+		end
+	end
+	self:ScheduleReminderUpdate()
+end
+
 local function CreateReminderIcon(parent, index)
 	local icon = CreateFrame("Frame", nil, parent)
 	icon:SetSize(parent.iconBaseSize, parent.iconBaseSize)
@@ -3510,7 +3594,7 @@ local function CreateReminderIcon(parent, index)
 	icon.Cooldown:SetSwipeColor(0, 0, 0, 0.7)
 	icon.Cooldown:SetDrawSwipe(true)
 	icon.Cooldown:SetDrawEdge(false)
-	if _G[ICON_COUNTDOWN_FONT] and icon.Cooldown.SetCountdownFont then icon.Cooldown:SetCountdownFont(ICON_COUNTDOWN_FONT) end
+	CooldownManagerUtils.ApplyCooldownFont(icon.Cooldown)
 	icon.Cooldown:SetScript("OnCooldownDone", function(cooldown)
 		if not cooldown.updating then
 			CooldownManagerUtils.InvalidateSpellCooldownCache()
@@ -3527,9 +3611,10 @@ local function CreateReminderIcon(parent, index)
 	icon.CountFrame = CreateFrame("Frame", nil, icon)
 	icon.CountFrame:SetAllPoints()
 	icon.CountFrame:SetFrameLevel(icon.Cooldown:GetFrameLevel() + 2)
-	icon.GroupCount = icon.CountFrame:CreateFontString(nil, "OVERLAY", _G[ICON_COUNTDOWN_FONT] and ICON_COUNTDOWN_FONT or "NumberFontNormal")
-	local groupCountFont, _, groupCountFlags = icon.GroupCount:GetFont()
-	if groupCountFont then icon.GroupCount:SetFont(groupCountFont, GROUP_COUNT_FONT_SIZE, groupCountFlags) end
+	local _, countFont = CooldownManagerUtils.EnsureTextFonts()
+	local countFontName = countFont and CooldownManagerUtils.COUNT_TEXT_FONT_NAME or (_G[ICON_COUNTDOWN_FONT] and ICON_COUNTDOWN_FONT or "NumberFontNormal")
+	icon.GroupCount = icon.CountFrame:CreateFontString(nil, "OVERLAY", countFontName)
+	CooldownManagerUtils.ApplyCountFont(icon.GroupCount)
 	icon.GroupCount:SetPoint("BOTTOMRIGHT", -2, 2)
 	icon.GroupCount:Hide()
 	icon:SetScript("OnEnter", function(self)
@@ -6065,7 +6150,9 @@ function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, show
 	overlay:SetAtlas("UI-HUD-CoolDownManager-IconOverlay")
 	overlay:SetPoint("TOPLEFT", -8, 7)
 	overlay:SetPoint("BOTTOMRIGHT", 8, -7)
-	local font = _G[ICON_COUNTDOWN_FONT] and ICON_COUNTDOWN_FONT or "NumberFontNormal"
+	local cooldownFont, countFont, fontPath, cooldownSize, countSize, fontFlags = CooldownManagerUtils.EnsureTextFonts()
+	local font = cooldownFont and CooldownManagerUtils.COOLDOWN_TEXT_FONT_NAME or (_G[ICON_COUNTDOWN_FONT] and ICON_COUNTDOWN_FONT or "NumberFontNormal")
+	local countFontName = countFont and CooldownManagerUtils.COUNT_TEXT_FONT_NAME or font
 	local function Inbound(object)
 		if type(GetForbiddenObjectTable) == "function" then return GetForbiddenObjectTable(object) end
 		return object
@@ -6079,7 +6166,7 @@ function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, show
 		cooldown:SetSwipeColor(0, 0, 0, 0.7)
 		cooldown:SetDrawSwipe(true)
 		cooldown:SetDrawEdge(false)
-		if _G[ICON_COUNTDOWN_FONT] and cooldown.SetCountdownFont then cooldown:SetCountdownFont(ICON_COUNTDOWN_FONT) end
+		if cooldown.SetCountdownFont then cooldown:SetCountdownFont(font) end
 		cooldown:SetHideCountdownNumbers(not showTimer)
 		button:SetDurationCooldown(Inbound(cooldown))
 	end)
@@ -6088,6 +6175,7 @@ function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, show
 		if cooldown then pcall(cooldown.Hide, cooldown) end
 		if showTimer then
 			local duration = button:CreateFontString(nil, "OVERLAY", font)
+			if not cooldownFont and duration.SetFont then duration:SetFont(fontPath, cooldownSize, fontFlags) end
 			duration:SetPoint("CENTER", 0, 0)
 			pcall(button.SetDurationText, button, duration)
 		end
@@ -6103,9 +6191,8 @@ function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, show
 		end)
 	end
 
-	local count = countParent:CreateFontString(nil, "OVERLAY", font)
-	local countFont, _, countFlags = count:GetFont()
-	if countFont then count:SetFont(countFont, GROUP_COUNT_FONT_SIZE, countFlags) end
+	local count = countParent:CreateFontString(nil, "OVERLAY", countFontName)
+	if not countFont and count.SetFont then count:SetFont(fontPath, countSize, fontFlags) end
 	count:SetPoint("BOTTOMRIGHT", -2, 2)
 	if not pcall(button.SetApplicationCount, button, Inbound(count)) then count:Hide() end
 	if not showTooltips then pcall(button.EnableMouse, button, false) end
@@ -6141,7 +6228,9 @@ end
 function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry)
 	if state.auraContainerUnsupported then return end
 	local hasDebuffGroup = entry and entry.harmful or not entry and CooldownManagerUtils:HasActiveDebuffEntries()
-	local key = (frame.showTimer ~= false and 1 or 0) + (frame.showTooltips ~= false and 2 or 0) + (hasDebuffGroup == true and 4 or 0)
+	local cooldownScale = CooldownManagerUtils.GetCooldownTextScale and math.floor(CooldownManagerUtils:GetCooldownTextScale() * 100 + 0.5) or 100
+	local countScale = CooldownManagerUtils.GetCountTextScale and math.floor(CooldownManagerUtils:GetCountTextScale() * 100 + 0.5) or 100
+	local key = ((frame.showTimer ~= false and 1 or 0) + (frame.showTooltips ~= false and 2 or 0) + (hasDebuffGroup == true and 4 or 0)) .. ":" .. cooldownScale .. ":" .. countScale
 	if state.auraContainer and state.auraContainerKey == key then return state.auraContainer end
 	if state.auraContainer then
 		pcall(state.auraContainer.SetEnabled, state.auraContainer, false)
@@ -6726,6 +6815,7 @@ end
 function CooldownManagerUtils:Initialize()
 	if not IsSupportedClient() then return end
 	CooldownManagerUtilsDB = CooldownManagerUtilsDB or {}
+	self.EnsureTextFonts()
 	self:CreateReminderBar("buff")
 	self:CreateReminderBar("expiring")
 	self:CreateReminderBar("active")

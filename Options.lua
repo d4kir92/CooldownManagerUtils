@@ -8,7 +8,9 @@ local DEFAULT_HEIGHT = 320
 local MIN_WIDTH = 400
 local OPTION_DEFAULTS = {
 	EXPIRYWARNINGTIME = 5,
-	AMMOWARNINGCOUNT = 200
+	AMMOWARNINGCOUNT = 200,
+	COOLDOWNTEXTSCALE = 100,
+	COUNTTEXTSCALE = 100
 }
 
 CooldownManagerUtils.LANGUAGES = {{"English", "enUS"}, {"Deutsch", "deDE"}, {"Español (España)", "esES"}, {"Español (México)", "esMX"}, {"Français", "frFR"}, {"Italiano", "itIT"}, {"한국어", "koKR"}, {"Português (Brasil)", "ptBR"}, {"Русский", "ruRU"}, {"简体中文", "zhCN"}, {"繁體中文", "zhTW"}}
@@ -66,6 +68,18 @@ end
 
 function CooldownManagerUtils:GetAmmoWarningCount()
 	return tonumber(self:GetOption("AMMOWARNINGCOUNT")) or 0
+end
+
+function CooldownManagerUtils:GetCooldownTextScale()
+	local scale = tonumber(self:GetOption("COOLDOWNTEXTSCALE"))
+	if not scale or scale < 50 then return 1 end
+	return math.min(scale, 300) / 100
+end
+
+function CooldownManagerUtils:GetCountTextScale()
+	local scale = tonumber(self:GetOption("COUNTTEXTSCALE"))
+	if not scale or scale < 50 then return 1 end
+	return math.min(scale, 300) / 100
 end
 
 function CooldownManagerUtils:ToggleOptions()
@@ -240,6 +254,42 @@ function CooldownManagerUtils:InitOptions()
 		["step"] = 1,
 		["decimals"] = 0,
 		["func"] = function(value) SetOption("EXPIRYWARNINGTIME", value) end
+	})
+
+	optionsWindow:AddCategory({
+		["label"] = "LID_TEXT",
+		["key"] = "TEXT",
+		["search"] = "TEXT"
+	})
+
+	optionsWindow:AddSlider({
+		["label"] = "LID_COOLDOWNTEXTSCALE",
+		["search"] = "COOLDOWNTEXTSCALE",
+		["added"] = "2026-12-15",
+		["value"] = self:GetOption("COOLDOWNTEXTSCALE"),
+		["min"] = 50,
+		["max"] = 300,
+		["step"] = 5,
+		["decimals"] = 0,
+		["func"] = function(value)
+			SetOption("COOLDOWNTEXTSCALE", value)
+			if CooldownManagerUtils.UpdateTextScales then CooldownManagerUtils:UpdateTextScales() end
+		end
+	})
+
+	optionsWindow:AddSlider({
+		["label"] = "LID_COUNTTEXTSCALE",
+		["search"] = "COUNTTEXTSCALE",
+		["added"] = "2026-12-15",
+		["value"] = self:GetOption("COUNTTEXTSCALE"),
+		["min"] = 50,
+		["max"] = 300,
+		["step"] = 5,
+		["decimals"] = 0,
+		["func"] = function(value)
+			SetOption("COUNTTEXTSCALE", value)
+			if CooldownManagerUtils.UpdateTextScales then CooldownManagerUtils:UpdateTextScales() end
+		end
 	})
 
 	optionsWindow:ResumeLayout()
