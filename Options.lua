@@ -4,7 +4,7 @@ local optionsWindow = nil
 local cdmButton = nil
 local ICON = CooldownManagerUtils:GetAddonIcon()
 local DEFAULT_WIDTH = 420
-local DEFAULT_HEIGHT = 320
+local DEFAULT_HEIGHT = 420
 local MIN_WIDTH = 400
 local OPTION_DEFAULTS = {
 	EXPIRYWARNINGTIME = 5,
@@ -291,6 +291,41 @@ function CooldownManagerUtils:InitOptions()
 			if CooldownManagerUtils.UpdateTextScales then CooldownManagerUtils:UpdateTextScales() end
 		end
 	})
+
+	optionsWindow:AddCategory({
+		["label"] = "LID_VISIBILITY",
+		["key"] = "VISIBILITY",
+		["search"] = "VISIBILITY"
+	})
+
+	local globalVisSpecs = {
+		{key = "combat", label = "LID_VISIBILITY_GLOBAL_COMBAT", search = "VISIBILITY COMBAT"},
+		{key = "outOfCombat", label = "LID_VISIBILITY_GLOBAL_OUT_OF_COMBAT", search = "VISIBILITY OUTOFCOMBAT"},
+		{key = "rested", label = "LID_VISIBILITY_GLOBAL_RESTED", search = "VISIBILITY RESTED CITIES"},
+		{key = "world", label = "LID_VISIBILITY_GLOBAL_WORLD", search = "VISIBILITY WORLD"},
+		{key = "dungeon", label = "LID_VISIBILITY_GLOBAL_DUNGEON", search = "VISIBILITY DUNGEON"},
+		{key = "raid", label = "LID_VISIBILITY_GLOBAL_RAID", search = "VISIBILITY RAID"},
+		{key = "bg", label = "LID_VISIBILITY_GLOBAL_BG", search = "VISIBILITY BG BATTLEGROUND"},
+		{key = "arena", label = "LID_VISIBILITY_GLOBAL_ARENA", search = "VISIBILITY ARENA"},
+		{key = "solo", label = "LID_VISIBILITY_GLOBAL_SOLO", search = "VISIBILITY SOLO"},
+		{key = "mounted", label = "LID_VISIBILITY_GLOBAL_MOUNTED", search = "VISIBILITY MOUNTED"},
+		{key = "stealthed", label = "LID_VISIBILITY_GLOBAL_STEALTHED", search = "VISIBILITY STEALTHED"}
+	}
+	for _, spec in ipairs(globalVisSpecs) do
+		local condKey = spec.key
+		optionsWindow:AddCheckbox({
+			["label"] = spec.label,
+			["tooltip"] = "LID_VISIBILITY_GLOBAL_TOOLTIP",
+			["search"] = spec.search,
+			["added"] = "2026-12-17",
+			["value"] = self.GetGlobalVisibilityRule and self:GetGlobalVisibilityRule(condKey) == 0 or false,
+			["func"] = function(value)
+				if CooldownManagerUtils.SetGlobalVisibilityRule then
+					CooldownManagerUtils:SetGlobalVisibilityRule(condKey, value and 0 or nil)
+				end
+			end
+		})
+	end
 
 	optionsWindow:ResumeLayout()
 end

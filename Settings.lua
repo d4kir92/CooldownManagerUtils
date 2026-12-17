@@ -128,7 +128,11 @@ end
 
 function CooldownManagerUtils:CaptureReminderRestorePoint()
 	reminderRestorePoint = CopyTable(self:GetProfile())
-	activeRestorePoint = {list = CopyTable(self:GetActiveBuffList()), kinds = CopyTable(self:GetActiveBuffKinds())}
+	activeRestorePoint = {
+		list = CopyTable(self:GetActiveBuffList()),
+		kinds = CopyTable(self:GetActiveBuffKinds()),
+		visibility = self.GetActiveBuffVisibility and CopyTable(self:GetActiveBuffVisibility()) or {}
+	}
 	if reminderUndoButton then reminderUndoButton:Disable() end
 end
 
@@ -144,6 +148,13 @@ local function RestoreReminderProfile()
 		wipe(kinds)
 		for _, spellID in ipairs(activeRestorePoint.list) do table.insert(list, spellID) end
 		for spellID, kind in pairs(activeRestorePoint.kinds) do kinds[spellID] = kind end
+		if CooldownManagerUtils.GetActiveBuffVisibility then
+			local vis = CooldownManagerUtils:GetActiveBuffVisibility()
+			wipe(vis)
+			if type(activeRestorePoint.visibility) == "table" then
+				for spellID, rules in pairs(activeRestorePoint.visibility) do vis[spellID] = CopyTable(rules) end
+			end
+		end
 		CooldownManagerUtils.activeBuffEntries = nil
 	end
 
@@ -237,6 +248,119 @@ local function AddEnchantProcTooltip(tooltip, entry)
 	end
 end
 
+local function GetBarTypeForCategory(definition)
+	if not definition then return nil end
+	if definition.key == "expiringBuff" then return "expiring" end
+	if definition.key == "trackedBuff" then return customMode == "ability" and "ability" or "buff" end
+	if definition.key == "activeBuff" or definition.key == "activeDebuff" then return "active" end
+	if definition.key == "activeBar" then return "bars" end
+	return nil
+end
+
+local function ConfigureVisibilityBadgeTexture(texture)
+	if C_Texture and C_Texture.GetAtlasInfo then
+		if C_Texture.GetAtlasInfo("transmog-icon-hidden") then
+			texture:SetAtlas("transmog-icon-hidden")
+			return
+		end
+		if C_Texture.GetAtlasInfo("socialqueuing-icon-eye") then
+			texture:SetAtlas("socialqueuing-icon-eye")
+			return
+		end
+	end
+	texture:SetTexture("Interface\\Buttons\\UI-OptionsButton")
+end
+
+local function OpenEntryVisibilityMenu(button)
+	if not button or not button.entry or not button.category or button.category.readOnly or button.category.key == "enchantProc" then return end
+	if not MenuUtil or not MenuUtil.CreateContextMenu or not CooldownManagerUtils.BuildVisibilityMenu then
+		if button.entry.activeBuff then
+			ShowRemoveActiveBuffDialog(button.entry)
+		elseif button.entry.custom then
+			ShowRemoveCustomBuffDialog(button.entry)
+		end
+		return
+	end
+
+	local entry = button.entry
+	local isActive = customMode == "active"
+	local spellID = entry.spellID
+	local title = format("|T%s:14:14:0:0:64:64:4:60:4:60|t %s", tostring(entry.iconID or 134400), entry.name)
+	MenuUtil.CreateContextMenu(button, function(_, root)
+		CooldownManagerUtils.BuildVisibilityMenu(root, {
+			title = title,
+			getRules = function() return CooldownManagerUtils:GetEntryVisibilityRules(spellID, isActive) end,
+			setRule = function(condKey, value)
+				CooldownManagerUtils:SetEntryVisibilityRule(spellID, isActive, condKey, value)
+				if reminderUndoButton then reminderUndoButton:Enable() end
+			end,
+			setRules = function(rules)
+				CooldownManagerUtils:SetEntryVisibilityRules(spellID, isActive, rules)
+				if reminderUndoButton then reminderUndoButton:Enable() end
+			end,
+			onExtraItems = function(menuRoot)
+				if entry.activeBuff and not button.category.readOnly then
+					menuRoot:CreateDivider()
+					menuRoot:CreateButton("|cffff4444" .. (REMOVE or "Remove") .. "|r", function() ShowRemoveActiveBuffDialog(entry) end)
+				elseif entry.custom then
+					menuRoot:CreateDivider()
+					menuRoot:CreateButton("|cffff4444" .. (REMOVE or "Remove") .. "|r", function() ShowRemoveCustomBuffDialog(entry) end)
+				end
+			end
+		})
+	end)
+end
+
+local function OpenCategoryVisibilityMenu(header, definition)
+	if not definition or definition.readOnly or definition.key == "enchantProc" then return end
+	if not MenuUtil or not MenuUtil.CreateContextMenu or not CooldownManagerUtils.BuildVisibilityMenu then return end
+	local barType = GetBarTypeForCategory(definition)
+	local model = categoryByKey[definition.key]
+	local isActive = customMode == "active"
+	local hasEntries = model and #model.entries > 0
+	if not barType and not hasEntries then return end
+	local title = customMode == "ability" and CooldownManagerUtils:Trans(definition.abilityLocaleKey) or definition.titleGlobal and _G[definition.titleGlobal] or CooldownManagerUtils:Trans(definition.localeKey)
+	MenuUtil.CreateContextMenu(header, function(_, root)
+		root:CreateTitle(title)
+		if barType then
+			local barSub = root:CreateButton(CooldownManagerUtils:Trans("LID_VISIBILITY_BAR_RULES"))
+			if barSub then
+				CooldownManagerUtils.BuildVisibilityMenu(barSub, {
+					getRules = function() return CooldownManagerUtils:GetBarVisibilityRules(barType) end,
+					setRule = function(condKey, value) CooldownManagerUtils:SetBarVisibilityRule(barType, condKey, value) end,
+					setRules = function(rules) CooldownManagerUtils:SetBarVisibilityRules(barType, rules) end
+				})
+			end
+		end
+		if hasEntries then
+			if barType then root:CreateDivider() end
+			if CooldownManagerUtils.HasVisibilityClipboard() then
+				root:CreateButton(CooldownManagerUtils:Trans("LID_VISIBILITY_PASTE_CATEGORY"), function()
+					local clip = CooldownManagerUtils.GetVisibilityClipboard()
+					for _, entry in ipairs(model.entries) do
+						CooldownManagerUtils:SetEntryVisibilityRules(entry.spellID, isActive, clip)
+					end
+					if reminderUndoButton then reminderUndoButton:Enable() end
+				end)
+			end
+			local hasAnyRules = false
+			for _, entry in ipairs(model.entries) do
+				if CooldownManagerUtils.HasVisibilityRules(CooldownManagerUtils:GetEntryVisibilityRules(entry.spellID, isActive)) then
+					hasAnyRules = true
+					break
+				end
+			end
+			local clearBtn = root:CreateButton(CooldownManagerUtils:Trans("LID_VISIBILITY_RESET_CATEGORY"), function()
+				for _, entry in ipairs(model.entries) do
+					CooldownManagerUtils:SetEntryVisibilityRules(entry.spellID, isActive, nil)
+				end
+				if reminderUndoButton then reminderUndoButton:Enable() end
+			end)
+			if clearBtn and clearBtn.SetEnabled and not hasAnyRules then clearBtn:SetEnabled(false) end
+		end
+	end)
+end
+
 local function AddItemTooltipHint(tooltip, button)
 	if customMode == "active" then
 		if button.category and button.category.key == "enchantProc" then
@@ -244,12 +368,14 @@ local function AddItemTooltipHint(tooltip, button)
 		else
 			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_TOOLTIP"), 0.8, 0.8, 0.8, true)
 			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_DRAG"), 0.5, 0.8, 1, true)
+			tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
 		end
 	elseif button.category.readOnly then
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_REMINDERS_NOT_LEARNED_TOOLTIP"), 0.6, 0.6, 0.6, true)
 	else
 		tooltip:AddLine(CooldownManagerUtils:Trans(customMode == "ability" and "LID_ABILITYREMINDERS_TOOLTIP" or "LID_BUFFREMINDERS_TOOLTIP"), 0.8, 0.8, 0.8, true)
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_BUFFREMINDERS_DRAG"), 0.5, 0.8, 1, true)
+		tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
 	end
 end
 
@@ -273,15 +399,21 @@ local function CreateItemButton(parent, index)
 	button.Alert:SetSize(14, 14)
 	button.Alert:SetPoint("TOPRIGHT", button, "TOPRIGHT", 3, 3)
 	button.Alert:Hide()
+	button.VisBadgeBg = button:CreateTexture(nil, "OVERLAY", nil, 6)
+	button.VisBadgeBg:SetColorTexture(0, 0, 0, 0.78)
+	button.VisBadgeBg:SetSize(14, 14)
+	button.VisBadgeBg:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
+	button.VisBadgeBg:Hide()
+	button.VisBadge = button:CreateTexture(nil, "OVERLAY", nil, 7)
+	ConfigureVisibilityBadgeTexture(button.VisBadge)
+	button.VisBadge:SetSize(12, 12)
+	button.VisBadge:SetPoint("CENTER", button.VisBadgeBg, "CENTER", 0, 0)
+	button.VisBadge:Hide()
 	button:SetScript("OnDragStart", BeginDrag)
 	button:SetScript("OnDragStop", FinishDrag)
 	button:SetScript("OnClick", function(self, mouseButton)
 		if mouseButton ~= "RightButton" or draggedButton or not self.entry then return end
-		if self.entry.activeBuff and not self.category.readOnly then
-			ShowRemoveActiveBuffDialog(self.entry)
-		elseif self.entry.custom then
-			ShowRemoveCustomBuffDialog(self.entry)
-		end
+		OpenEntryVisibilityMenu(self)
 	end)
 	button:SetScript("OnEnter", function(self)
 		if not self.entry then return end
@@ -295,6 +427,13 @@ local function CreateItemButton(parent, index)
 		if GameTooltip:NumLines() == 0 then GameTooltip:SetText(self.entry.name) end
 		GameTooltip:AddLine("ID: " .. tostring(displaySpellID), 0.5, 0.5, 0.5)
 		AddEnchantProcTooltip(GameTooltip, self.entry)
+		if not self.category.readOnly and self.category.key ~= "enchantProc" and CooldownManagerUtils.FormatVisibilitySummary then
+			local rules = CooldownManagerUtils:GetEntryVisibilityRules(self.entry.spellID, customMode == "active")
+			local summary = CooldownManagerUtils.FormatVisibilitySummary(rules, false)
+			if summary then
+				GameTooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY") .. ": " .. summary, 1, 0.82, 0.25, true)
+			end
+		end
 		AddItemTooltipHint(GameTooltip, self)
 		if self.entry.custom and customMode ~= "active" then AddCustomBuffTooltip(GameTooltip) end
 		GameTooltip:Show()
@@ -313,21 +452,46 @@ local function CreateCategoryFrame(parent, definition, index)
 	frame.Header:SetHeight(22)
 	frame.Header:SetTitleColor(false, NORMAL_FONT_COLOR)
 	frame.Header:SetTitleColor(true, NORMAL_FONT_COLOR)
-	frame.Header:SetClickHandler(function(_, button)
+	frame.Header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	frame.Header:SetClickHandler(function(header, button)
 		if button == "LeftButton" then
 			collapsed[definition.key] = not collapsed[definition.key]
 			CooldownManagerUtils:RefreshReminderSettings()
+		elseif button == "RightButton" then
+			OpenCategoryVisibilityMenu(header, definition)
 		end
 	end)
-	frame.Header:HookScript("OnEnter", function()
+	frame.Header.VisBadge = frame.Header:CreateTexture(nil, "OVERLAY", nil, 7)
+	ConfigureVisibilityBadgeTexture(frame.Header.VisBadge)
+	frame.Header.VisBadge:SetSize(13, 13)
+	frame.Header.VisBadge:SetPoint("RIGHT", frame.Header, "RIGHT", -24, 0)
+	frame.Header.VisBadge:Hide()
+	frame.Header:HookScript("OnEnter", function(header)
 		if draggedButton and CanDropInCategory(definition, draggedButton.entry) then
 			dropCategory = categoryByKey[definition.key]
 			dropEntry = nil
 		elseif draggedButton then
 			dropCategory = nil
 			dropEntry = nil
+		elseif not definition.readOnly and definition.key ~= "enchantProc" then
+			local barType = GetBarTypeForCategory(definition)
+			local model = categoryByKey[definition.key]
+			if barType or (model and #model.entries > 0) then
+				GameTooltip:SetOwner(header, "ANCHOR_RIGHT")
+				local title = customMode == "ability" and CooldownManagerUtils:Trans(definition.abilityLocaleKey) or definition.titleGlobal and _G[definition.titleGlobal] or CooldownManagerUtils:Trans(definition.localeKey)
+				GameTooltip:SetText(title)
+				if barType and CooldownManagerUtils.FormatVisibilitySummary then
+					local summary = CooldownManagerUtils.FormatVisibilitySummary(CooldownManagerUtils:GetBarVisibilityRules(barType), false)
+					if summary then
+						GameTooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_BAR_RULES") .. ": " .. summary, 1, 0.82, 0.25, true)
+					end
+				end
+				GameTooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_CATEGORY_HINT"), 0.5, 0.8, 1, true)
+				GameTooltip:Show()
+			end
 		end
 	end)
+	frame.Header:HookScript("OnLeave", GameTooltip_Hide)
 	frame.Container = CreateFrame("Frame", nil, frame)
 	frame.Container:SetPoint("TOPLEFT", frame.Header, "BOTTOMLEFT", 13, -15)
 	frame.Container:SetWidth(315)
@@ -447,6 +611,16 @@ function CooldownManagerUtils:RefreshReminderSettings()
 			local isCollapsed = collapsed[definition.key] == true
 			frame.Header:SetHeaderText(title)
 			frame.Header:UpdateCollapsedState(isCollapsed)
+			if frame.Header.VisBadge then
+				local barType = GetBarTypeForCategory(definition)
+				local barRuleKind = barType and CooldownManagerUtils.GetVisibilityRuleKind and CooldownManagerUtils.GetVisibilityRuleKind(CooldownManagerUtils:GetBarVisibilityRules(barType)) or nil
+				frame.Header.VisBadge:SetShown(barRuleKind ~= nil)
+				if barRuleKind == "hide" then
+					frame.Header.VisBadge:SetVertexColor(1, 0.75, 0.2, 1)
+				elseif barRuleKind == "fade" then
+					frame.Header.VisBadge:SetVertexColor(0.35, 0.85, 1, 1)
+				end
+			end
 			frame.Container:SetShown(not isCollapsed)
 			frame.Container.Empty:SetShown(#model.entries == 0)
 			for itemIndex, entry in ipairs(model.entries) do
@@ -461,6 +635,16 @@ function CooldownManagerUtils:RefreshReminderSettings()
 				button.Icon:SetDesaturated(entry.isLearned == false)
 				button:SetAlpha(entry.isLearned == false and 0.45 or 1)
 				button.Alert:SetShown(entry.custom == true and not isActiveMode)
+				local ruleKind = not model.readOnly and definition.key ~= "enchantProc" and CooldownManagerUtils.GetVisibilityRuleKind and CooldownManagerUtils.GetVisibilityRuleKind(CooldownManagerUtils:GetEntryVisibilityRules(entry.spellID, isActiveMode)) or nil
+				if button.VisBadgeBg and button.VisBadge then
+					button.VisBadgeBg:SetShown(ruleKind ~= nil)
+					button.VisBadge:SetShown(ruleKind ~= nil)
+					if ruleKind == "hide" then
+						button.VisBadge:SetVertexColor(1, 0.75, 0.2, 1)
+					elseif ruleKind == "fade" then
+						button.VisBadge:SetVertexColor(0.35, 0.85, 1, 1)
+					end
+				end
 				button.Filter:SetShown(filter ~= "" and not entry.name:lower():find(filter, 1, true))
 				button:Show()
 			end

@@ -110,10 +110,18 @@ function CooldownManagerUtils.UpdateTrackedBarFrame(frame, visibilityAllowed)
 	local cooldownTextScale = CooldownManagerUtils.GetCooldownTextScale and CooldownManagerUtils:GetCooldownTextScale() or 1
 	local countTextScale = CooldownManagerUtils.GetCountTextScale and CooldownManagerUtils:GetCountTextScale() or 1
 	for _, entry in ipairs(CooldownManagerUtils:GetTrackedBarEntries()) do
-		local present, aura = CooldownManagerUtils.GetEntryAuraState(entry)
-		if editMode or present == true then
+		local entryAllowed, entryAlpha = true, 1
+		if not editMode and CooldownManagerUtils.EvaluateEntryVisibility then
+			entryAllowed, entryAlpha = CooldownManagerUtils.EvaluateEntryVisibility(entry, true)
+		end
+		local present, aura
+		if editMode or entryAllowed then
+			present, aura = CooldownManagerUtils.GetEntryAuraState(entry)
+		end
+		if editMode or (entryAllowed and present == true) then
 			count = count + 1
 			local bar = frame.trackedBars[count] or CreateTrackedBar(frame, count)
+			bar:SetAlpha(editMode and 1 or entryAlpha)
 			if bar.appliedCooldownScale ~= cooldownTextScale and bar.timeBaseFont and bar.timeBaseSize then
 				bar.Time:SetFont(bar.timeBaseFont, math.max(6, math.floor(bar.timeBaseSize * cooldownTextScale + 0.5)), bar.timeBaseFlags)
 				bar.appliedCooldownScale = cooldownTextScale

@@ -2109,6 +2109,7 @@ function CooldownManagerUtils.PruneObsoleteReminderSpells(profile)
 	for spellID in pairs(OBSOLETE_REMINDER_SPELLS) do
 		if profile.selected[spellID] ~= nil then profile.selected[spellID] = nil end
 		if profile.layout[spellID] ~= nil then profile.layout[spellID] = nil end
+		if type(profile.visibility) == "table" and profile.visibility[spellID] ~= nil then profile.visibility[spellID] = nil end
 	end
 	CooldownManagerUtils.prunedProfiles[profile] = true
 end
@@ -2286,6 +2287,11 @@ function CooldownManagerUtils:MigrateReminderSelection(availableBuffsBySpellID)
 		if layout[newSpellID] == nil and layout[oldSpellID] ~= nil then
 			layout[newSpellID] = layout[oldSpellID]
 			selected[newSpellID] = true
+		end
+
+		if type(profile.visibility) == "table" and profile.visibility[oldSpellID] ~= nil then
+			if profile.visibility[newSpellID] == nil then profile.visibility[newSpellID] = profile.visibility[oldSpellID] end
+			profile.visibility[oldSpellID] = nil
 		end
 
 		selected[oldSpellID] = nil
@@ -2655,9 +2661,21 @@ local function ApplyReminderSettings(frame)
 	frame.checkGroupBuffs = settings.checkGroupBuffs == 1
 	frame.combineWeaponItems = settings.combineWeaponItems == 1
 	frame.cooldownDisplayTime = settings.cooldownDisplayTime
-	frame:SetAlpha(settings.opacity / 100)
+	frame.baseOpacity = settings.opacity / 100
+	frame.visibilityRules = settings.visibilityRules
+	frame:SetAlpha(frame.baseOpacity)
 	CooldownManagerUtils:UpdateReminderBar()
 	if reminderOptionsFrame and reminderOptionsFrame:IsShown() and reminderOptionsFrame.owner == frame and reminderOptionsFrame.Refresh then reminderOptionsFrame:Refresh() end
+end
+
+CooldownManagerUtils.GetReminderSettingsForType = GetReminderSettings
+function CooldownManagerUtils.ApplyReminderSettingsForType(reminderType)
+	local frame = CooldownManagerUtils.reminderFrames[reminderType]
+	if frame then
+		ApplyReminderSettings(frame)
+	else
+		CooldownManagerUtils:UpdateReminderBar()
+	end
 end
 
 local function IsSnapEnabled()
@@ -3257,7 +3275,7 @@ local function CreateReminderOptionsFrame(owner)
 	panel.controls = {}
 	local orientationValues = {0, 1}
 	local directionValues = {0, 1}
-	local visibilityValues = {0, 1, 2}
+	local visibilityValues = {0, 1, 3, 2}
 	local function OrientationText(value)
 		return value == 0 and (_G.HUD_EDIT_MODE_SETTING_COOLDOWN_VIEWER_ORIENTATION_HORIZONTAL or HORIZONTAL or "Horizontal") or (_G.HUD_EDIT_MODE_SETTING_COOLDOWN_VIEWER_ORIENTATION_VERTICAL or VERTICAL or "Vertical")
 	end
@@ -3270,8 +3288,49 @@ local function CreateReminderOptionsFrame(owner)
 
 	local function VisibilityText(value)
 		if value == 1 then return _G.HUD_EDIT_MODE_SETTING_COOLDOWN_VIEWER_VISIBLE_SETTING_IN_COMBAT or "In combat" end
+		if value == 3 then return CooldownManagerUtils:Trans("LID_VISIBILITY_OUT_OF_COMBAT") end
 		if value == 2 then return _G.HUD_EDIT_MODE_SETTING_COOLDOWN_VIEWER_VISIBLE_SETTING_HIDDEN or HIDDEN or "Hidden" end
 		return _G.HUD_EDIT_MODE_SETTING_COOLDOWN_VIEWER_VISIBLE_SETTING_ALWAYS or ALWAYS or "Always"
+	end
+
+	local function CreateVisibilityRulesSetting(parent, layoutIndex)
+		local row = CreateFrame("Frame", nil, parent, "ResizeLayoutFrame")
+		row.fixedHeight = 32
+		row.layoutIndex = layoutIndex
+		row.Label = CreateSettingLabel(row, CooldownManagerUtils:Trans("LID_VISIBILITY_RULES"))
+		row.Dropdown = CreateFrame("DropdownButton", nil, row, "WowStyle1DropdownTemplate")
+		row.Dropdown:SetPoint("LEFT", row.Label, "RIGHT", 5, 0)
+		row.Dropdown:SetSize(225, 30)
+		row.Dropdown:SetSelectionText(function()
+			local currentOwner = panel.owner
+			local rules = currentOwner and CooldownManagerUtils:GetBarVisibilityRules(currentOwner.reminderType)
+			return CooldownManagerUtils.FormatVisibilitySummary(rules, true) or CooldownManagerUtils:Trans("LID_VISIBILITY_NONE")
+		end)
+		row.Dropdown:SetupMenu(function(_, rootDescription)
+			local currentOwner = panel.owner
+			if not currentOwner or not CooldownManagerUtils.BuildVisibilityMenu then return end
+			local reminderType = currentOwner.reminderType
+			CooldownManagerUtils.BuildVisibilityMenu(rootDescription, {
+				getRules = function() return CooldownManagerUtils:GetBarVisibilityRules(reminderType) end,
+				setRule = function(condKey, value)
+					CooldownManagerUtils:SetBarVisibilityRule(reminderType, condKey, value)
+					if panel.RevertChanges then panel.RevertChanges:SetEnabled(true) end
+					row.Dropdown:UpdateText()
+				end,
+				setRules = function(rules)
+					CooldownManagerUtils:SetBarVisibilityRules(reminderType, rules)
+					if panel.RevertChanges then panel.RevertChanges:SetEnabled(true) end
+					row.Dropdown:UpdateText()
+				end
+			})
+		end)
+		row.Refresh = function(self)
+			self.Label:SetText(CooldownManagerUtils:Trans("LID_VISIBILITY_RULES"))
+			self.Dropdown:GenerateMenu()
+			if self.Dropdown.UpdateText then self.Dropdown:UpdateText() end
+		end
+		row:Show()
+		return row
 	end
 
 	local labels = {
@@ -3289,17 +3348,18 @@ local function CreateReminderOptionsFrame(owner)
 	table.insert(panel.controls, CreateDropdownSetting(panel.Settings, 2, labels.direction, "iconDirection", directionValues, DirectionText))
 	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 3, labels.size, "iconSize", ICON_SCALE_MIN, ICON_SCALE_MAX, 10, "%"))
 	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 4, labels.padding, "iconPadding", 0, 14, 1, ""))
-	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 5, labels.opacity, "opacity", 50, 100, 1, "%"))
+	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 5, labels.opacity, "opacity", 10, 100, 1, "%"))
 	table.insert(panel.controls, CreateDropdownSetting(panel.Settings, 6, labels.visibility, "visibleSetting", visibilityValues, VisibilityText))
-	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 7, labels.showTimer, "showTimer"))
-	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 8, CooldownManagerUtils:Trans("LID_COOLDOWN_DISPLAY_TIME"), "cooldownDisplayTime", 0, 60, 1, "", nil, CooldownManagerUtils:Trans("LID_COOLDOWN_DISPLAY_TIME_TOOLTIP")))
-	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 9, labels.showTooltips, "showTooltips"))
-	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 10, CooldownManagerUtils:Trans("LID_BUFFREMINDERS_SHOW_GLOW"), "showGlow"))
-	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 11, CooldownManagerUtils:Trans("LID_BUFFREMINDERS_CHECK_GROUP_BUFFS"), "checkGroupBuffs"))
-	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 12, CooldownManagerUtils:Trans("LID_EXPIRYWARNINGTIME"), "expiryWarningTime", 1, 60, 1, "", "EXPIRYWARNINGTIME", CooldownManagerUtils:Trans("LID_EXPIRYWARNINGTIME_TOOLTIP")))
-	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 13, CooldownManagerUtils:Trans("LID_FIXED_ICON_POSITIONS"), "fixedIconPositions"))
-	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 14, CooldownManagerUtils:Trans("LID_AMMOWARNINGCOUNT"), "ammoWarningCount", 0, 1000, 10, "", "AMMOWARNINGCOUNT", CooldownManagerUtils:Trans("LID_AMMOWARNINGCOUNT_TOOLTIP")))
-	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 15, CooldownManagerUtils:Trans("LID_COMBINE_WEAPON_ITEMS"), "combineWeaponItems"))
+	table.insert(panel.controls, CreateVisibilityRulesSetting(panel.Settings, 7))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 8, labels.showTimer, "showTimer"))
+	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 9, CooldownManagerUtils:Trans("LID_COOLDOWN_DISPLAY_TIME"), "cooldownDisplayTime", 0, 60, 1, "", nil, CooldownManagerUtils:Trans("LID_COOLDOWN_DISPLAY_TIME_TOOLTIP")))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 10, labels.showTooltips, "showTooltips"))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 11, CooldownManagerUtils:Trans("LID_BUFFREMINDERS_SHOW_GLOW"), "showGlow"))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 12, CooldownManagerUtils:Trans("LID_BUFFREMINDERS_CHECK_GROUP_BUFFS"), "checkGroupBuffs"))
+	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 13, CooldownManagerUtils:Trans("LID_EXPIRYWARNINGTIME"), "expiryWarningTime", 1, 60, 1, "", "EXPIRYWARNINGTIME", CooldownManagerUtils:Trans("LID_EXPIRYWARNINGTIME_TOOLTIP")))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 14, CooldownManagerUtils:Trans("LID_FIXED_ICON_POSITIONS"), "fixedIconPositions"))
+	table.insert(panel.controls, CreateSliderSetting(panel.Settings, 15, CooldownManagerUtils:Trans("LID_AMMOWARNINGCOUNT"), "ammoWarningCount", 0, 1000, 10, "", "AMMOWARNINGCOUNT", CooldownManagerUtils:Trans("LID_AMMOWARNINGCOUNT_TOOLTIP")))
+	table.insert(panel.controls, CreateCheckboxSetting(panel.Settings, 16, CooldownManagerUtils:Trans("LID_COMBINE_WEAPON_ITEMS"), "combineWeaponItems"))
 	panel.Buttons = CreateFrame("Frame", nil, panel, "VerticalLayoutFrame")
 	panel.Buttons:SetPoint("TOP", panel.Settings, "BOTTOM", 0, -12)
 	panel.Buttons.spacing = 2
@@ -3310,8 +3370,9 @@ local function CreateReminderOptionsFrame(owner)
 	panel.RevertChanges:SetScript("OnClick", function(self)
 		if not panel.originalSettings then return end
 		local settings = GetReminderSettings(panel.owner.reminderType)
+		wipe(settings)
 		for key, value in pairs(panel.originalSettings) do
-			settings[key] = value
+			settings[key] = type(value) == "table" and CopyTable(value) or value
 		end
 
 		if panel.owner.reminderType == "expiring" then CooldownManagerUtils:GetOptions().EXPIRYWARNINGTIME = panel.originalExpiryWarningTime end
@@ -3366,10 +3427,7 @@ local function CreateReminderOptionsFrame(owner)
 
 	panel:SetScript("OnShow", function(self)
 		self.Title:SetText(CooldownManagerUtils:Trans(self.owner.labelKey))
-		self.originalSettings = {}
-		for key, value in pairs(GetReminderSettings(self.owner.reminderType)) do
-			self.originalSettings[key] = value
-		end
+		self.originalSettings = CopyTable(GetReminderSettings(self.owner.reminderType))
 
 		self.originalExpiryWarningTime = CooldownManagerUtils:GetOption("EXPIRYWARNINGTIME")
 		self.originalAmmoWarningCount = CooldownManagerUtils:GetOptions().AMMOWARNINGCOUNT
@@ -5114,22 +5172,31 @@ end
 function CooldownManagerUtils.UpdateCooldownDisplayAlpha(cooldown)
 	local threshold = cooldown.displayTime or 0
 	local target = cooldown:GetParent()
+	local maxAlpha = target.entryVisibilityAlpha or 1
 	cooldown:SetAlpha(threshold > 0 and 1 or 0)
 	if cooldown.useVisibilityAlpha then
-		if not pcall(target.SetAlpha, target, cooldown.visibilityAlpha) then target:SetAlpha(0) end
+		if IsSecret(cooldown.visibilityAlpha) then
+			if not pcall(target.SetAlpha, target, cooldown.visibilityAlpha) then target:SetAlpha(0) end
+			if target.Overlay then target.Overlay:SetAlpha(maxAlpha) end
+			if target.CountFrame then target.CountFrame:SetAlpha(maxAlpha) end
+		else
+			local alpha = (tonumber(cooldown.visibilityAlpha) or 0) * maxAlpha
+			target:SetAlpha(alpha)
+		end
 		return
 	end
 
-	if threshold <= 0 or not cooldown.filterIcon or not cooldown.displayDuration and not cooldown.displayEndTime then target:SetAlpha(1) return end
+	if threshold <= 0 or not cooldown.filterIcon or not cooldown.displayDuration and not cooldown.displayEndTime then target:SetAlpha(maxAlpha) return end
 	local durationObject = cooldown.displayDuration
 	if durationObject and durationObject.EvaluateRemainingDuration and C_CurveUtil and C_CurveUtil.CreateCurve then
-		if cooldown.displayCurveThreshold ~= threshold then
+		if cooldown.displayCurveThreshold ~= threshold or cooldown.displayCurveAlpha ~= maxAlpha then
 			local curve = C_CurveUtil.CreateCurve()
-			curve:AddPoint(0, 1)
-			curve:AddPoint(threshold, 1)
+			curve:AddPoint(0, maxAlpha)
+			curve:AddPoint(threshold, maxAlpha)
 			curve:AddPoint(threshold + 0.001, 0)
 			cooldown.displayCurve = curve
 			cooldown.displayCurveThreshold = threshold
+			cooldown.displayCurveAlpha = maxAlpha
 		end
 		local ok, alpha = pcall(durationObject.EvaluateRemainingDuration, durationObject, cooldown.displayCurve)
 		if ok and pcall(target.SetAlpha, target, alpha) then return end
@@ -5141,7 +5208,7 @@ function CooldownManagerUtils.UpdateCooldownDisplayAlpha(cooldown)
 	elseif cooldown.displayEndTime then
 		remaining = cooldown.displayEndTime - GetTime()
 	end
-	target:SetAlpha(remaining and remaining <= threshold and 1 or 0)
+	target:SetAlpha(remaining and remaining <= threshold and maxAlpha or 0)
 end
 
 function CooldownManagerUtils.UpdateIconCooldown(icon, spellID, showTimer, displayTime)
@@ -5428,7 +5495,7 @@ function CooldownManagerUtils.GetMageArmorState(selected)
 	return false
 end
 
-CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS = {"entries", "seenEntries", "sharedPaladinState", "sharedPaladinSealState", "sharedHunterAspectState", "sharedShamanShieldState", "sharedMinimapTrackingState", "expiringEntries", "visibleEntries", "visibilityAlphas"}
+CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS = {"entries", "seenEntries", "sharedPaladinState", "sharedPaladinSealState", "sharedHunterAspectState", "sharedShamanShieldState", "sharedMinimapTrackingState", "expiringEntries", "visibleEntries", "visibilityAlphas", "entryAlphas"}
 CooldownManagerUtils.reminderBarScratch = {}
 function CooldownManagerUtils.GetReminderBarScratch(reminderType)
 	local scratch = CooldownManagerUtils.reminderBarScratch[reminderType]
@@ -5450,9 +5517,11 @@ end
 
 function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local frame = self:CreateReminderBar(reminderType)
-	local visibleSetting = frame.visibleSetting
-	local visibilityAllowed = true
-	if Enum and Enum.CooldownViewerVisibleSetting then
+	local visibilityAllowed, barAlpha = true, frame.baseOpacity or 1
+	if CooldownManagerUtils.EvaluateBarVisibility then
+		visibilityAllowed, barAlpha = CooldownManagerUtils.EvaluateBarVisibility(frame)
+	elseif Enum and Enum.CooldownViewerVisibleSetting then
+		local visibleSetting = frame.visibleSetting
 		if visibleSetting == Enum.CooldownViewerVisibleSetting.InCombat then
 			visibilityAllowed = InCombatLockdown() and true or false
 		elseif visibleSetting == Enum.CooldownViewerVisibleSetting.Hidden then
@@ -5461,7 +5530,13 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	end
 
 	frame.visibilityAllowed = visibilityAllowed
-	if not editModeActive and not visibilityAllowed then frame:Hide() end
+	if editModeActive then
+		frame:SetAlpha(frame.baseOpacity or 1)
+	elseif visibilityAllowed then
+		frame:SetAlpha(barAlpha)
+	else
+		frame:Hide()
+	end
 	if reminderType == "active" then return CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed) end
 	if reminderType == "bars" then return CooldownManagerUtils.UpdateTrackedBarFrame(frame, visibilityAllowed) end
 	local profile = self:GetProfile()
@@ -5477,6 +5552,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local expiringEntries = scratch.expiringEntries
 	local visibleEntries = scratch.visibleEntries
 	local visibilityAlphas = scratch.visibilityAlphas
+	local entryAlphas = scratch.entryAlphas
 	local warningTime = reminderType == "expiring" and self:GetExpiryWarningTime()
 	local layouts = profile.layout
 	local playerClass = self.GetPlayerClass()
@@ -5493,9 +5569,17 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			if entry and entry.isLearned ~= false and entryBarType == reminderType and not seenEntries[entry] then
 				seenEntries[entry] = true
 				hasSelectedEntries = true
+				local entryAllowed, entryAlpha = true, 1
+				if not editModeActive and CooldownManagerUtils.EvaluateEntryVisibility then
+					entryAllowed, entryAlpha = CooldownManagerUtils.EvaluateEntryVisibility(entry, false)
+				end
+				entryAlphas[entry] = entryAlpha
 				local show, targetAura
 				local skipOverrides = false
-				if entry.targetDebuff then
+				if not entryAllowed then
+					show = false
+					skipOverrides = true
+				elseif entry.targetDebuff then
 					local present
 					present, targetAura = CooldownManagerUtils.GetTargetDebuff(entry)
 					show = present == false
@@ -5634,7 +5718,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					itemEnchantShown = true
 				end
 
-				if not show and warningTime and not entry.reactiveAbility then
+				if not show and entryAllowed and warningTime and not entry.reactiveAbility then
 					local expirationTime, duration
 					if entry.targetDebuff then
 						if targetAura and not IsSecret(targetAura.expirationTime) and not IsSecret(targetAura.duration) then
@@ -5696,19 +5780,23 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			local onCooldown, cooldownSecret, cooldownSecretIsZero
 			local displaySpellID = CooldownManagerUtils:GetDisplaySpellID(entry)
 			local visibilityAlpha = visibilityAlphas[entry]
+			local entryAlpha = editModeActive and 1 or (entryAlphas[entry] or 1)
+			icon.entryVisibilityAlpha = entryAlpha
+			if icon.Overlay then icon.Overlay:SetAlpha(1) end
+			if icon.CountFrame then icon.CountFrame:SetAlpha(1) end
 			icon.Cooldown.useVisibilityAlpha = not editModeActive and (IsSecret(visibilityAlpha) or visibilityAlpha ~= nil)
 			icon.Cooldown.visibilityAlpha = visibilityAlpha
 			local reactiveFamily = entry.reactiveAbility and CooldownManagerUtils.GetForeverReactiveAbilityFamily(entry.spellID) or nil
 			local skipCooldownPower = entry.ammo or reactiveFamily and reactiveFamily.instantCastSpell ~= nil
 			if expiring then
 				icon.Cooldown.displayTime = 0
-				icon:SetAlpha(1)
+				icon:SetAlpha(entryAlpha)
 				icon.Cooldown:SetAlpha(1)
 				icon.Cooldown:SetHideCountdownNumbers(false)
 				icon.Cooldown:SetCooldown(expiring.expirationTime - expiring.duration, expiring.duration)
 			elseif skipCooldownPower then
 				icon.Cooldown.displayTime = 0
-				icon:SetAlpha(1)
+				icon:SetAlpha(entryAlpha)
 				icon.Cooldown:Clear()
 			else
 				onCooldown, cooldownSecret, cooldownSecretIsZero = CooldownManagerUtils.UpdateIconCooldown(icon, displaySpellID, frame.showTimer ~= false, frame.cooldownDisplayTime)
@@ -5725,7 +5813,9 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			icon.desatCooldownSecretIsZero = cooldownSecretIsZero
 			if checkPower then hasPowerCheckIcons = true end
 			CooldownManagerUtils.SetIconDesaturation(icon.Texture, desatBase or insufficientPower, cooldownSecret, cooldownSecretIsZero)
-			icon.Texture:SetAlpha(previewPresent and 0.5 or 1)
+			local textureAlpha = previewPresent and 0.5 or 1
+			if icon.Cooldown.useVisibilityAlpha and IsSecret(visibilityAlpha) then textureAlpha = textureAlpha * entryAlpha end
+			icon.Texture:SetAlpha(textureAlpha)
 			icon:SetMouseClickEnabled(false)
 			icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
 			icon.spellID = displaySpellID
@@ -5983,6 +6073,9 @@ function CooldownManagerUtils:RemoveActiveBuff(entry)
 	for index = #list, 1, -1 do
 		if list[index] == entry.spellID or GetSpellNameSafe(list[index]) == entry.name then
 			self:GetActiveBuffKinds()[list[index]] = nil
+			if CooldownManagerUtilsDB and type(CooldownManagerUtilsDB.activeBuffVisibility) == "table" then
+				CooldownManagerUtilsDB.activeBuffVisibility[list[index]] = nil
+			end
 			table.remove(list, index)
 		end
 	end
@@ -6121,7 +6214,8 @@ function CooldownManagerUtils.GetActiveBuffSpellFilter(onlyEntry, harmful)
 	local includeSpellIDs = {}
 	local names = {}
 	for _, entry in ipairs(onlyEntry and {onlyEntry} or CooldownManagerUtils:GetActiveBuffEntries()) do
-		if (entry.harmful == true) == harmful then
+		local entryAllowed = editModeActive or not CooldownManagerUtils.EvaluateEntryVisibility or CooldownManagerUtils.EvaluateEntryVisibility(entry, true)
+		if (entry.harmful == true) == harmful and entryAllowed then
 			names[entry.name] = true
 			includeSpellIDs[entry.spellID] = true
 			for _, candidateSpellID in ipairs(entry.candidates) do
@@ -6310,15 +6404,28 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 		container = CooldownManagerUtils.GetActiveAuraContainer(frame, frame)
 	end
 	if container then
+		local allowedCount = 0
+		local keyParts = {}
+		for _, entry in ipairs(entries) do
+			if editModeActive or not CooldownManagerUtils.EvaluateEntryVisibility or CooldownManagerUtils.EvaluateEntryVisibility(entry, true) then
+				allowedCount = allowedCount + 1
+				table.insert(keyParts, tostring(entry.spellID))
+			end
+		end
+		local activeVisKey = table.concat(keyParts, ",")
+		if frame.activeVisibilityKey ~= activeVisKey then
+			frame.activeVisibilityKey = activeVisKey
+			frame.auraContainerFilterDirty = true
+		end
 		CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geometry)
-		pcall(container.SetShown, container, not editModeActive)
+		pcall(container.SetShown, container, not editModeActive and allowedCount > 0)
 		if not editModeActive then
 			for _, icon in ipairs(frame.icons) do
 				CooldownManagerUtils.UpdateIconGlow(icon, false)
 				icon:Hide()
 			end
 
-			CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed)
+			CooldownManagerUtils.FinishReminderBar(frame, allowedCount, geometry, visibilityAllowed and allowedCount > 0)
 			return
 		end
 	end
@@ -6326,15 +6433,26 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 	local count = 0
 	local hasVisibleIcons = false
 	for _, entry in ipairs(entries) do
-		local present, aura = GetAuraState(entry)
-		if present ~= nil then presenceCache[entry.spellID] = present end
-		local show = editModeActive or presenceCache[entry.spellID] == true
+		local entryAllowed, entryAlpha = true, 1
+		if not editModeActive and CooldownManagerUtils.EvaluateEntryVisibility then
+			entryAllowed, entryAlpha = CooldownManagerUtils.EvaluateEntryVisibility(entry, true)
+		end
+		local present, aura
+		if editModeActive or entryAllowed then
+			present, aura = GetAuraState(entry)
+			if present ~= nil then presenceCache[entry.spellID] = present end
+		end
+		local show = editModeActive or (entryAllowed and presenceCache[entry.spellID] == true)
 		if frame.fixedIconPositions or show then
 			count = count + 1
 			local icon = CooldownManagerUtils.PlaceReminderIcon(frame, count, geometry)
 			local slot
 			if frame.fixedIconPositions and not editModeActive then
-				slot = CooldownManagerUtils.GetActiveAuraContainer(frame, icon, entry)
+				if entryAllowed then
+					slot = CooldownManagerUtils.GetActiveAuraContainer(frame, icon, entry)
+				elseif icon.auraContainer then
+					pcall(icon.auraContainer.Hide, icon.auraContainer)
+				end
 			end
 
 			if slot then
@@ -6350,6 +6468,7 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 					slot:SetPoint("TOPLEFT", icon, "TOPLEFT", 0, 0)
 					slot:SetFlowLayoutAnchorPoint("TOPLEFT")
 					slot:SetScale(geometry.scale)
+					slot:SetAlpha(entryAlpha)
 					slot:Show()
 				end)
 				icon:Hide()
@@ -6357,6 +6476,7 @@ function CooldownManagerUtils.UpdateActiveBuffBar(frame, visibilityAllowed)
 			elseif show then
 				icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
 				CooldownManagerUtils.UpdateActiveBuffIcon(icon, entry, presenceCache[entry.spellID] == true, frame.showTimer ~= false, aura)
+				icon:SetAlpha(editModeActive and 1 or entryAlpha)
 				hasVisibleIcons = true
 			else
 				icon:Hide()
