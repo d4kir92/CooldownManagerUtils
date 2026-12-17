@@ -1467,6 +1467,178 @@ function CooldownManagerUtils.AddForeverReactiveAbilityMappings(knownAuraSpells,
 	end
 end
 
+CooldownManagerUtils.SHAMAN_TOTEM_FAMILIES = {
+	{
+		slot = 1,
+		spells = {8227, 8249, 10526, 16387},
+		auraSpells = {8230, 8250, 10521, 15036},
+		builtin = true
+	},
+	{
+		slot = 1,
+		spells = {8181, 10478, 10479},
+		auraSpells = {8182, 10476, 10477},
+		exactAuraOnly = true,
+		builtin = true
+	},
+	{
+		slot = 1,
+		spells = {3599, 6363, 6364, 6365, 10437, 10438}
+	},
+	{
+		slot = 1,
+		spells = {8190, 10585, 10586, 10587}
+	},
+	{
+		slot = 2,
+		spells = {8075, 8160, 8161, 10442, 25361},
+		auraSpells = {8076, 8162, 8163, 10441, 25362},
+		builtin = true
+	},
+	{
+		slot = 2,
+		spells = {8071, 8154, 8155, 10406, 10407, 10408},
+		auraSpells = {8072, 8156, 8157, 10403, 10404, 10405},
+		builtin = true
+	},
+	{
+		slot = 2,
+		spells = {8143},
+		builtin = true
+	},
+	{
+		slot = 2,
+		spells = {2484}
+	},
+	{
+		slot = 2,
+		spells = {5730, 6390, 6391, 6392, 10427, 10428}
+	},
+	{
+		slot = 2,
+		spells = {425874},
+		auraSpells = {425876, 436390}
+	},
+	{
+		slot = 3,
+		spells = {5675, 10495, 10496, 10497, 24854},
+		auraSpells = {5677, 10491, 10493, 10494, 24853},
+		builtin = true
+	},
+	{
+		slot = 3,
+		spells = {5394, 6375, 6377, 10462, 10463},
+		auraSpells = {5672, 6371, 6372, 10460, 10461},
+		builtin = true
+	},
+	{
+		slot = 3,
+		spells = {8184, 10537, 10538},
+		auraSpells = {8185, 10534, 10535},
+		exactAuraOnly = true,
+		builtin = true
+	},
+	{
+		slot = 3,
+		spells = {8166},
+		builtin = true
+	},
+	{
+		slot = 3,
+		spells = {8170},
+		builtin = true
+	},
+	{
+		slot = 3,
+		spells = {16190, 17354, 17359, 1325256},
+		auraSpells = {16191, 17355, 17360, 1325257}
+	},
+	{
+		slot = 4,
+		spells = {8512, 10613, 10614},
+		auraSpells = {8515, 10609, 10612},
+		builtin = true
+	},
+	{
+		slot = 4,
+		spells = {8835, 10627, 25359},
+		auraSpells = {8836, 10626, 25360},
+		builtin = true
+	},
+	{
+		slot = 4,
+		spells = {10595, 10600, 10601},
+		auraSpells = {10596, 10598, 10599},
+		exactAuraOnly = true,
+		builtin = true
+	},
+	{
+		slot = 4,
+		spells = {15107, 15111, 15112},
+		auraSpells = {15108, 15109, 15110},
+		builtin = true
+	},
+	{
+		slot = 4,
+		spells = {8177},
+		auraSpells = {8178}
+	},
+	{
+		slot = 4,
+		spells = {6495},
+		auraSpells = {6495}
+	}
+}
+
+function CooldownManagerUtils.GetShamanTotemFamily(spellID)
+	if not CooldownManagerUtils:IsForever() or type(spellID) ~= "number" then return end
+	local lookup = CooldownManagerUtils.shamanTotemFamilyBySpell
+	if not lookup then
+		lookup = {}
+		for _, family in ipairs(CooldownManagerUtils.SHAMAN_TOTEM_FAMILIES) do
+			for _, familySpellID in ipairs(family.spells) do
+				lookup[familySpellID] = family
+			end
+
+			for _, auraSpellID in ipairs(family.auraSpells or {}) do
+				lookup[auraSpellID] = family
+			end
+		end
+
+		CooldownManagerUtils.shamanTotemFamilyBySpell = lookup
+	end
+	return lookup[spellID]
+end
+
+function CooldownManagerUtils.AddForeverShamanTotemMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
+	if not CooldownManagerUtils:IsForever() then return end
+	local _, class = UnitClass("player")
+	if class ~= "SHAMAN" then return end
+	for _, family in ipairs(CooldownManagerUtils.SHAMAN_TOTEM_FAMILIES) do
+		if family.builtin then
+			local mapping = {
+				candidates = {},
+				seen = {},
+				shamanTotem = family
+			}
+
+			for _, spellID in ipairs(family.spells) do
+				AddCandidate(mapping.candidates, mapping.seen, spellID)
+				knownAuraSpells[spellID] = mapping
+			end
+
+			for _, auraSpellID in ipairs(family.auraSpells or {}) do
+				AddCandidate(mapping.candidates, mapping.seen, auraSpellID)
+				knownAuraSpells[auraSpellID] = mapping
+			end
+
+			local baseSpellID = family.spells[1]
+			knownAuraSources[baseSpellID] = baseSpellID
+			unlearnedAuraSources[baseSpellID] = true
+		end
+	end
+end
+
 local function BuildKnownAuraSpellLookup()
 	local knownAuraSpells = {}
 	local knownAuraSources = {}
@@ -1478,6 +1650,7 @@ local function BuildKnownAuraSpellLookup()
 	AddPaladinSealMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
 	AddHunterAspectMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
 	CooldownManagerUtils.AddForeverReactiveAbilityMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
+	CooldownManagerUtils.AddForeverShamanTotemMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
 	for _, spellID in ipairs(GetWeaponEnchantFallbackIDs()) do
 		knownAuraSources[spellID] = spellID
 		unlearnedAuraSources[spellID] = true
@@ -1556,11 +1729,14 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 	local hunterAspect = IsHunterAspectMapping(knownAuraSpells, spellID, baseSpellID)
 	local custom = CooldownManagerUtils.IsCustomMapping(knownAuraSpells, spellID, baseSpellID)
 	local reactiveFamily = CooldownManagerUtils.GetForeverReactiveAbilityFamily(spellID) or CooldownManagerUtils.GetForeverReactiveAbilityFamily(baseSpellID)
+	local totemFamily = CooldownManagerUtils.GetShamanTotemFamily(spellID) or CooldownManagerUtils.GetShamanTotemFamily(baseSpellID)
 	local family = GetWeaponEnchantFamily(spellID) or GetWeaponEnchantFamily(baseSpellID)
 	if family then
 		spellID = family.spells[1]
 	elseif reactiveFamily then
 		spellID = reactiveFamily.spells[1]
+	elseif totemFamily then
+		spellID = totemFamily.spells[1]
 	end
 
 	local candidates = {}
@@ -1574,6 +1750,16 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 
 	for _, familySpellID in ipairs(reactiveFamily and reactiveFamily.spells or {}) do
 		AddCandidate(candidates, seenCandidates, familySpellID)
+	end
+
+	if totemFamily then
+		for _, familySpellID in ipairs(totemFamily.spells) do
+			AddCandidate(candidates, seenCandidates, familySpellID)
+		end
+
+		for _, auraSpellID in ipairs(totemFamily.auraSpells or {}) do
+			AddCandidate(candidates, seenCandidates, auraSpellID)
+		end
 	end
 
 	local auraMapping = knownAuraSpells[spellID] or knownAuraSpells[baseSpellID]
@@ -1597,6 +1783,15 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 	if existing then
 		availableBuffsBySpellID[spellID] = existing
 		availableBuffsBySpellID[sourceSpellID] = existing
+		if totemFamily then
+			for _, familySpellID in ipairs(totemFamily.spells) do
+				availableBuffsBySpellID[familySpellID] = existing
+			end
+
+			for _, auraSpellID in ipairs(totemFamily.auraSpells or {}) do
+				availableBuffsBySpellID[auraSpellID] = existing
+			end
+		end
 		existing.weaponEnchant = existing.weaponEnchant or weaponEnchant
 		existing.minimapTracking = existing.minimapTracking or minimapTracking
 		existing.groupBuff = existing.groupBuff or groupBuff
@@ -1605,6 +1800,7 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 		existing.paladinAura = existing.paladinAura or paladinAura
 		existing.hunterAspect = existing.hunterAspect or hunterAspect
 		existing.reactiveAbility = existing.reactiveAbility or reactiveFamily ~= nil
+		existing.shamanTotem = existing.shamanTotem or totemFamily
 		existing.custom = existing.custom and custom
 		existing.targetDebuff = existing.targetDebuff or targetDebuff
 		existing.isLearned = existing.isLearned or isLearned
@@ -1634,6 +1830,7 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 		paladinAura = paladinAura,
 		hunterAspect = hunterAspect,
 		reactiveAbility = reactiveFamily ~= nil,
+		shamanTotem = totemFamily,
 		targetDebuff = targetDebuff,
 		custom = custom,
 		isLearned = isLearned,
@@ -1642,6 +1839,15 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 
 	availableBuffsBySpellID[spellID] = entry
 	availableBuffsBySpellID[sourceSpellID] = entry
+	if totemFamily then
+		for _, familySpellID in ipairs(totemFamily.spells) do
+			availableBuffsBySpellID[familySpellID] = entry
+		end
+
+		for _, auraSpellID in ipairs(totemFamily.auraSpells or {}) do
+			availableBuffsBySpellID[auraSpellID] = entry
+		end
+	end
 	availableBuffsByName[entry.name] = entry
 	table.insert(availableBuffs, entry)
 end
@@ -2056,6 +2262,59 @@ function CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs,
 	if entry then entry.soulstone = true end
 end
 
+CooldownManagerUtils.HEALTHSTONE_SPELL_ID = 6201
+CooldownManagerUtils.CREATE_HEALTHSTONE_SPELLS = {6201, 6202, 5699, 11729, 11730, 27230, 47871, 47878, 452982}
+CooldownManagerUtils.HEALTHSTONE_ITEMS = {5512, 19004, 19005, 5511, 19006, 19007, 5509, 19008, 19009, 5510, 19010, 19011, 9421, 19012, 19013, 22103, 22104, 22105, 36889, 36890, 36891, 36892, 36893, 36894, 224464, 235895}
+CooldownManagerUtils.healthstoneCache = {}
+
+function CooldownManagerUtils.InvalidateHealthstoneCache()
+	CooldownManagerUtils.healthstoneCache.valid = false
+end
+
+function CooldownManagerUtils.GetHealthstoneState()
+	local cache = CooldownManagerUtils.healthstoneCache
+	local now = GetTime()
+	if cache.valid and cache.time and now - cache.time < TIMING.GROUP_BUFF_REFRESH_INTERVAL then return cache.present end
+	local getItemCount = C_Item and C_Item.GetItemCount or _G.GetItemCount
+	if type(getItemCount) ~= "function" then return end
+	local present = false
+	for _, itemID in ipairs(CooldownManagerUtils.HEALTHSTONE_ITEMS) do
+		local ok, count = pcall(getItemCount, itemID, false, false, false, false)
+		if ok and not IsSecret(count) and type(count) == "number" and count > 0 then
+			present = true
+			break
+		end
+	end
+
+	cache.present = present
+	cache.time = now
+	cache.valid = true
+	return present
+end
+
+function CooldownManagerUtils.AddHealthstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
+	local _, class = UnitClass("player")
+	local spellID = CooldownManagerUtils.HEALTHSTONE_SPELL_ID
+	if class ~= "WARLOCK" or not GetSpellNameSafe(spellID) then return end
+	knownAuraSpells[spellID] = knownAuraSpells[spellID] or {candidates = CooldownManagerUtils.CREATE_HEALTHSTONE_SPELLS}
+	local learned = false
+	for _, createSpellID in ipairs(CooldownManagerUtils.CREATE_HEALTHSTONE_SPELLS) do
+		if CooldownManagerUtils.IsSpellRankKnown(createSpellID) then
+			learned = true
+			break
+		end
+	end
+
+	AddAvailableSpell(spellID, spellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID, learned)
+	local entry = availableBuffsBySpellID[spellID]
+	if entry then
+		entry.healthstone = true
+		for _, createSpellID in ipairs(CooldownManagerUtils.CREATE_HEALTHSTONE_SPELLS) do
+			availableBuffsBySpellID[createSpellID] = entry
+		end
+	end
+end
+
 function CooldownManagerUtils:AddCustomBuff(spellID)
 	if type(spellID) ~= "number" or not GetSpellNameSafe(spellID) then return false end
 	self:GetCustomBuffs()[spellID] = true
@@ -2414,6 +2673,7 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	self.activeBuffEntries = nil
 	self.InvalidateMinimapTrackingCache()
 	self.InvalidateAmmoCache()
+	self.InvalidateHealthstoneCache()
 	LearnCurrentPlayerAuras()
 	local knownAuraSpells, knownAuraSources, unlearnedAuraSources, learnedAuraSources = BuildKnownAuraSpellLookup()
 	CooldownManagerUtils.AddForeverWarriorDebuffMappings(knownAuraSpells, knownAuraSources, unlearnedAuraSources)
@@ -2436,6 +2696,7 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	end
 	CooldownManagerUtils.AddAmmoEntry(availableBuffs, availableBuffsBySpellID)
 	CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
+	CooldownManagerUtils.AddHealthstoneEntry(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	if self:IsForever() then
 		local censerSpellID = self.FOREVER_MAGICAL_AWARENESS
 		if GetReminderSpellInfo(censerSpellID) then
@@ -4407,12 +4668,147 @@ function CooldownManagerUtils.GetAuraNameIndex(unit, filter)
 	return names
 end
 
+CooldownManagerUtils.ownActiveTotems = setmetatable({}, {
+	__mode = "k"
+})
+
+CooldownManagerUtils.outOfRangeTotemStart = setmetatable({}, {
+	__mode = "k"
+})
+
+function CooldownManagerUtils.GetActiveTotemInfo(family, entry)
+	if not family or not family.slot or type(GetTotemInfo) ~= "function" then return false end
+	if CooldownManagerUtils.GetPlayerClass() ~= "SHAMAN" then return false end
+	local ok, haveTotem, totemName, startTime, duration, icon = pcall(GetTotemInfo, family.slot)
+	if not ok or IsSecret(haveTotem) or not haveTotem then return false end
+	if not IsSecret(duration) and type(duration) == "number" and duration <= 0 then return false end
+	local matched = false
+	local expectedIcon = entry and entry.iconID
+	if not expectedIcon then
+		local info = GetReminderSpellInfo(family.spells[1])
+		expectedIcon = info and info.iconID
+	end
+
+	if not IsSecret(icon) and icon ~= nil and expectedIcon ~= nil and icon == expectedIcon then
+		matched = true
+	elseif not IsSecret(totemName) and type(totemName) == "string" and totemName ~= "" then
+		local baseName = GetSpellNameSafe(family.spells[1]) or (entry and entry.name)
+		if baseName and (totemName == baseName or totemName:sub(1, #baseName + 1) == baseName .. " ") then matched = true end
+	end
+
+	if not matched then return false end
+	local validStart, expirationTime, totalDuration
+	if not IsSecret(startTime) and not IsSecret(duration) and type(startTime) == "number" and type(duration) == "number" and duration > 0 then
+		validStart = startTime
+		expirationTime = startTime + duration
+		totalDuration = duration
+		if expirationTime <= GetTime() then return false end
+	end
+	return true, expirationTime, totalDuration, validStart
+end
+
+function CooldownManagerUtils.GetShamanTotemState(entry)
+	local family = entry.shamanTotem
+	if not family then return end
+	local totemActive, totemExpiration, totemDuration, totemStart = CooldownManagerUtils.GetActiveTotemInfo(family, entry)
+	local hadOwnTotem = CooldownManagerUtils.ownActiveTotems[entry] == true
+	if totemActive then
+		CooldownManagerUtils.ownActiveTotems[entry] = true
+	else
+		CooldownManagerUtils.ownActiveTotems[entry] = nil
+		CooldownManagerUtils.outOfRangeTotemStart[entry] = nil
+	end
+
+	local function ApplyTotemTiming(aura)
+		if totemActive and totemExpiration and totemDuration then
+			GetLearnedAuras().durations[entry.spellID] = totemDuration
+			SetAuraExpiration(entry.spellID, totemExpiration)
+			local auraExp = aura and aura.expirationTime
+			if not aura or IsSecret(auraExp) or type(auraExp) ~= "number" or auraExp <= 0 then
+				local synthetic = entry.totemAura or {}
+				entry.totemAura = synthetic
+				synthetic.expirationTime = totemExpiration
+				synthetic.duration = totemDuration
+				synthetic.applications = aura and aura.applications or nil
+				return synthetic
+			end
+		end
+		return aura
+	end
+
+	if not family.auraSpells then
+		if totemActive then return true, ApplyTotemTiming(nil) end
+		SetAuraExpiration(entry.spellID, nil)
+		auraChargeCache[entry.spellID] = nil
+		return false
+	end
+
+	local unknown = false
+	local foundAura
+	if C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" then
+		for _, auraSpellID in ipairs(family.auraSpells) do
+			if IsAuraSecretNow(auraSpellID) then
+				unknown = true
+			else
+				local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, auraSpellID)
+				if not ok or IsSecret(aura) then
+					unknown = true
+				elseif aura then
+					foundAura = aura
+					break
+				end
+			end
+		end
+	end
+
+	if not foundAura and C_UnitAuras then
+		local auraName = GetSpellNameSafe(family.auraSpells[1])
+		if auraName then
+			local namedAura = CooldownManagerUtils.FindReadableAuraByName("player", auraName)
+			if namedAura and (not family.exactAuraOnly or (not IsSecret(namedAura.icon) and namedAura.icon == entry.iconID)) then foundAura = namedAura end
+		end
+	end
+
+	if foundAura then
+		CooldownManagerUtils.outOfRangeTotemStart[entry] = nil
+		TrackAuraExpiration(entry, foundAura)
+		return true, ApplyTotemTiming(foundAura)
+	end
+
+	if unknown then
+		if totemActive then
+			local outOfRangeStart = CooldownManagerUtils.outOfRangeTotemStart[entry]
+			if outOfRangeStart and totemStart and math.abs(totemStart - outOfRangeStart) < 0.1 then
+				SetAuraExpiration(entry.spellID, nil)
+				auraChargeCache[entry.spellID] = nil
+				return false
+			end
+			CooldownManagerUtils.outOfRangeTotemStart[entry] = nil
+			return true, ApplyTotemTiming(nil)
+		end
+
+		if hadOwnTotem then
+			SetAuraExpiration(entry.spellID, nil)
+			auraChargeCache[entry.spellID] = nil
+			return false
+		end
+		return nil
+	end
+
+	if totemActive and totemStart and GetTime() - totemStart >= 1 then CooldownManagerUtils.outOfRangeTotemStart[entry] = totemStart end
+	SetAuraExpiration(entry.spellID, nil)
+	auraChargeCache[entry.spellID] = nil
+	return false
+end
+
 local function GetReadableAuraState(entry)
 	if entry.reactiveAbility then return CooldownManagerUtils.GetReactiveAbilityState(entry) end
 	if entry.ammo then return CooldownManagerUtils.GetAmmoState(entry) end
+	if entry.healthstone then return CooldownManagerUtils.GetHealthstoneState() end
 	if entry.minimapTracking then return GetMinimapTrackingState() end
 	if entry.weaponEnchant then return GetWeaponEnchantState(entry) end
 	if entry.soulstone then return CooldownManagerUtils.GetSoulstoneState(entry) end
+	if entry.shamanTotem then return CooldownManagerUtils.GetShamanTotemState(entry) end
 	if not entry.activeBuff and entry.spellID == CooldownManagerUtils.FOREVER_BOOSTED_REST and CooldownManagerUtils.IsBoostedRestUnavailable() then return true end
 	if not C_UnitAuras then return end
 	if entry.harmful then
@@ -4563,7 +4959,7 @@ end
 
 local function GetAuraState(entry)
 	local present, aura = GetReadableAuraState(entry)
-	if present ~= nil or entry.weaponEnchant or entry.reactiveAbility or entry.minimapTracking or entry.ammo then return present, aura end
+	if present ~= nil or entry.weaponEnchant or entry.reactiveAbility or entry.minimapTracking or entry.ammo or entry.healthstone then return present, aura end
 	local viewerState = CooldownManagerUtils.GetCooldownViewerAuraState(entry)
 	if viewerState ~= nil then
 		if not viewerState then
@@ -5607,6 +6003,13 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					entry.tankOnly = false
 					if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
 					skipOverrides = true
+				elseif entry.healthstone then
+					local present = CooldownManagerUtils.GetHealthstoneState()
+					if present ~= nil then presenceCache[entry.spellID] = present end
+					show = presenceCache[entry.spellID] == false
+					entry.tankOnly = false
+					if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
+					skipOverrides = true
 				elseif not editModeActive and entry.hunterAspect then
 					if not sharedHunterAspectState.resolved then
 						sharedHunterAspectState.present = GetHunterAspectState()
@@ -5653,7 +6056,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 						if groupBuffCache[entry.spellID] ~= nil then groupBuffCache[entry.spellID] = nil end
 					end
 					local cached = presenceCache[entry.spellID]
-					local unknownAura = cached == nil and not entry.weaponEnchant and not entry.minimapTracking and not entry.ammo
+					local unknownAura = cached == nil and not entry.weaponEnchant and not entry.minimapTracking and not entry.ammo and not entry.healthstone
 					show = cached == false or unknownAura or CooldownManagerUtils.IsGroupBuffMissing(entry)
 				end
 
@@ -5728,7 +6131,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 						expirationTime, duration = sharedPaladinSealState.present and paladinSealExpiration, paladinSealDuration
 					elseif entry.hunterAspect then
 						expirationTime, duration = sharedHunterAspectState.present and hunterAspectExpiration, hunterAspectDuration
-					elseif not entry.tankOnly and not entry.minimapTracking and not entry.weaponEnchant and not entry.ammo and presenceCache[entry.spellID] == true then
+					elseif not entry.tankOnly and not entry.minimapTracking and not entry.weaponEnchant and not entry.ammo and not entry.healthstone and presenceCache[entry.spellID] == true then
 						expirationTime, duration = auraExpirationCache[entry.spellID], GetLearnedAuras().durations[entry.spellID]
 					end
 
@@ -5958,6 +6361,7 @@ function CooldownManagerUtils.CreateActiveBuffSpell(spellID)
 	local _, playerClass = UnitClass("player")
 	local soulstone = playerClass == "WARLOCK" and CooldownManagerUtils.IsSoulstoneSpellID(spellID)
 	if soulstone then spellID = CooldownManagerUtils.SOULSTONE_AURA end
+	local shamanTotem = CooldownManagerUtils.GetShamanTotemFamily(spellID)
 	local spellInfo = GetReminderSpellInfo(spellID)
 	local kind = CooldownManagerUtils:GetActiveBuffKinds()[spellID]
 	return {
@@ -5967,7 +6371,8 @@ function CooldownManagerUtils.CreateActiveBuffSpell(spellID)
 		activeKind = kind or "buff",
 		harmful = kind == "debuff" or forever and spellID == CooldownManagerUtils.FOREVER_BOOSTED_REST,
 		enchantProc = enchantProc,
-		soulstone = soulstone
+		soulstone = soulstone,
+		shamanTotem = shamanTotem
 	}
 end
 
@@ -5997,6 +6402,14 @@ function CooldownManagerUtils:BuildActiveEntries()
 				end
 			elseif spell.soulstone then
 				for _, auraSpellID in ipairs(CooldownManagerUtils.SOULSTONE_AURAS) do
+					AddCandidate(spell.candidates, seen, auraSpellID)
+				end
+			elseif spell.shamanTotem then
+				for _, totemSpellID in ipairs(spell.shamanTotem.spells) do
+					AddCandidate(spell.candidates, seen, totemSpellID)
+				end
+
+				for _, auraSpellID in ipairs(spell.shamanTotem.auraSpells or {}) do
 					AddCandidate(spell.candidates, seen, auraSpellID)
 				end
 			end
@@ -6748,6 +7161,7 @@ end
 
 function CooldownManagerUtils:OnPlayerSpellCast(spellID)
 	self.InvalidateAmmoCache()
+	self.InvalidateHealthstoneCache()
 	self.InvalidateSpellCooldownCache()
 	if IsSecret(spellID) or type(spellID) ~= "number" then return end
 	local reactiveFamily = self.GetForeverReactiveAbilityFamily(spellID)
@@ -6995,7 +7409,7 @@ if IsSupportedClient() then
 	eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 	pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_CONNECTION")
 	pcall(eventFrame.RegisterEvent, eventFrame, "WEAPON_ENCHANT_CHANGED")
-	if CooldownManagerUtils.UsesAmmo() or CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_DELAYED") end
+	if CooldownManagerUtils.UsesAmmo() or CooldownManagerUtils.GetPlayerClass() == "WARLOCK" or CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_DELAYED") end
 	if CooldownManagerUtils:IsForever() then
 		pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_OPENED")
 		pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_CLOSED")
@@ -7011,6 +7425,7 @@ if IsSupportedClient() then
 	pcall(eventFrame.RegisterEvent, eventFrame, "EDIT_MODE_LAYOUTS_UPDATED")
 	if CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "UPDATE_EXHAUSTION") end
 	if CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_TALENT_UPDATE") end
+	if CooldownManagerUtils:IsForever() then pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_TOTEM_UPDATE") end
 end
 
 eventFrame:SetScript("OnEvent", function(_, event, ...)
@@ -7031,7 +7446,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_TARGET_CHANGED" then
 		CooldownManagerUtils.targetDodgeState.time = nil
 		CooldownManagerUtils:ScheduleReminderUpdate()
-	elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" or event == "UPDATE_EXHAUSTION" then
+	elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" or event == "UPDATE_EXHAUSTION" or event == "PLAYER_TOTEM_UPDATE" then
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "GROUP_ROSTER_UPDATE" or event == "UNIT_CONNECTION" then
 		CooldownManagerUtils:ScheduleGroupBuffUpdate()
@@ -7051,6 +7466,8 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils.paladinBlessingPresent = nil
 		CooldownManagerUtils.paladinAuraPresent = nil
 		CooldownManagerUtils.shamanShieldCastOnly = nil
+		wipe(CooldownManagerUtils.ownActiveTotems)
+		wipe(CooldownManagerUtils.outOfRangeTotemStart)
 		paladinSealPresent, paladinSealExpiration = nil, nil
 		hunterAspectPresent, hunterAspectExpiration = nil, nil
 		CooldownManagerUtils.InvalidateMinimapTrackingCache()
@@ -7072,6 +7489,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 	elseif event == "BAG_UPDATE_DELAYED" then
 		CooldownManagerUtils.InvalidateAmmoCache()
+		CooldownManagerUtils.InvalidateHealthstoneCache()
 		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "BANKFRAME_OPENED" then
@@ -7084,6 +7502,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		local unit = ...
 		if unit == "player" then
 			CooldownManagerUtils.InvalidateAmmoCache()
+			CooldownManagerUtils.InvalidateHealthstoneCache()
 			CooldownManagerUtils:OnWeaponEnchantUpdate()
 			if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
 		end
@@ -7096,6 +7515,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		CooldownManagerUtils.InvalidateMinimapTrackingCache()
 		CooldownManagerUtils.InvalidateAmmoCache()
+		CooldownManagerUtils.InvalidateHealthstoneCache()
 		CooldownManagerUtils.InvalidateSpellCooldownCache()
 		CooldownManagerUtils:OnWeaponEnchantUpdate(true)
 		if CooldownManagerUtils.OnEnchantInventoryChanged then CooldownManagerUtils:OnEnchantInventoryChanged() end
