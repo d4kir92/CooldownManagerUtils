@@ -4562,10 +4562,10 @@ function CooldownManagerUtils.GetReactiveAbilityState(entry)
 		end
 
 		if isSpellUsable then
-			local ok, usable = pcall(isSpellUsable, spellID)
+			local ok, usable, insufficientPower = pcall(isSpellUsable, spellID)
 			if ok and not IsSecret(usable) then
 				resolved = true
-				if usable == true then return true end
+				if usable == true or (not IsSecret(insufficientPower) and insufficientPower == true) then return true end
 			end
 		end
 	end
@@ -5495,17 +5495,19 @@ function CooldownManagerUtils.GetSpellCooldownState(spellID)
 	return onCooldown, durationObject, startTime, duration, modRate, isSecret, secretIsZero
 end
 
-function CooldownManagerUtils.IsReactiveSpellUsable(spellID)
+function CooldownManagerUtils.IsReactiveSpellUsable(spellID, allowInsufficientPower)
 	local isSpellUsable = C_Spell and C_Spell.IsSpellUsable or _G.IsUsableSpell
 	if type(isSpellUsable) ~= "function" then return false end
-	local ok, usable = pcall(isSpellUsable, spellID)
-	return ok and not IsSecret(usable) and usable == true
+	local ok, usable, insufficientPower = pcall(isSpellUsable, spellID)
+	if not ok or IsSecret(usable) then return false end
+	if usable == true then return true end
+	return allowInsufficientPower == true and not IsSecret(insufficientPower) and insufficientPower == true
 end
 
 function CooldownManagerUtils.GetTargetAbilityState(entry, family)
 	if not CooldownManagerUtils.HasAttackableTarget() then return false end
 	local spellID = CooldownManagerUtils:GetDisplaySpellID(entry)
-	if not CooldownManagerUtils.IsReactiveSpellUsable(spellID) then return false end
+	if not CooldownManagerUtils.IsReactiveSpellUsable(spellID, family.execute) then return false end
 	if family.readyOnly then
 		local onCooldown, _, _, _, _, secret, isZero = CooldownManagerUtils.GetSpellCooldownState(spellID)
 		if not secret then return not onCooldown end
@@ -7417,6 +7419,7 @@ if IsSupportedClient() then
 	end
 	pcall(eventFrame.RegisterEvent, eventFrame, "ACTIONBAR_UPDATE_USABLE")
 	pcall(eventFrame.RegisterEvent, eventFrame, "SPELL_UPDATE_USABLE")
+	pcall(eventFrame.RegisterEvent, eventFrame, "UPDATE_SHAPESHIFT_FORM")
 	pcall(eventFrame.RegisterEvent, eventFrame, "SPELL_ACTIVATION_OVERLAY_SHOW")
 	pcall(eventFrame.RegisterEvent, eventFrame, "SPELL_ACTIVATION_OVERLAY_HIDE")
 	pcall(eventFrame.RegisterEvent, eventFrame, "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW")
@@ -7532,14 +7535,19 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		CooldownManagerUtils:ScheduleAvailableBuffsRefresh()
 		CooldownManagerUtils:ScheduleCooldownManagerLayoutCheck()
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		if CooldownManagerUtils.SetCombatVisibilityState then CooldownManagerUtils.SetCombatVisibilityState(false) end
 		if CooldownManagerUtils.pendingSourceRefresh then CooldownManagerUtils:RefreshAvailableBuffs() end
 		CooldownManagerUtils.InvalidateViewerSpellStates()
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	elseif event == "ACTIONBAR_UPDATE_USABLE" or event == "SPELL_UPDATE_USABLE" then
 		CooldownManagerUtils:OnUsableUpdate()
+	elseif event == "UPDATE_SHAPESHIFT_FORM" then
+		CooldownManagerUtils.InvalidateSpellCooldownCache()
+		CooldownManagerUtils:ScheduleAbilityUpdate()
 	elseif event == "SPELL_ACTIVATION_OVERLAY_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_HIDE" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" then
 		CooldownManagerUtils:ScheduleAbilityUpdate()
 	elseif event == "PLAYER_REGEN_DISABLED" or event == "SPELL_UPDATE_COOLDOWN" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
+		if event == "PLAYER_REGEN_DISABLED" and CooldownManagerUtils.SetCombatVisibilityState then CooldownManagerUtils.SetCombatVisibilityState(true) end
 		if event == "SPELL_UPDATE_COOLDOWN" then
 			CooldownManagerUtils.InvalidateSpellCooldownCache()
 			CooldownManagerUtils:UpdateCooldownResetFamilies()

@@ -93,6 +93,7 @@ local GLOBAL_OPTION_CONDITIONS = {"combat", "outOfCombat", "rested", "world", "d
 
 local currentState = {}
 local stateInitialized = false
+local combatRegenState = nil
 local visibilityClipboard = nil
 
 CooldownManagerUtils.VISIBILITY_VISIBLE_OUT_OF_COMBAT = 3
@@ -129,7 +130,12 @@ local function CopyRulesTable(rules)
 end
 
 local function ReadCurrentVisibilityState(target)
-	local inCombat = SafeBoolCall(InCombatLockdown)
+	local inCombat
+	if combatRegenState ~= nil then
+		inCombat = combatRegenState
+	else
+		inCombat = SafeBoolCall(InCombatLockdown) or SafeBoolCall(UnitAffectingCombat, "player")
+	end
 	local rested = SafeBoolCall(IsResting)
 	local inInstance, instanceType = false, "none"
 	if type(IsInInstance) == "function" then
@@ -186,6 +192,15 @@ function CooldownManagerUtils.RefreshVisibilityState(forceUpdate)
 		CooldownManagerUtils:ScheduleReminderUpdate()
 	end
 	return changed
+end
+
+function CooldownManagerUtils.SetCombatVisibilityState(inCombat)
+	if inCombat == nil then
+		combatRegenState = nil
+	else
+		combatRegenState = inCombat == true
+	end
+	return CooldownManagerUtils.RefreshVisibilityState()
 end
 
 function CooldownManagerUtils.HasVisibilityRules(rules)
@@ -541,6 +556,13 @@ if IsSupportedClient() then
 	end
 
 	visibilityEventFrame:SetScript("OnEvent", function(_, event)
+		if event == "PLAYER_REGEN_DISABLED" then
+			combatRegenState = true
+		elseif event == "PLAYER_REGEN_ENABLED" then
+			combatRegenState = false
+		elseif event == "PLAYER_ENTERING_WORLD" then
+			combatRegenState = nil
+		end
 		CooldownManagerUtils.RefreshVisibilityState()
 		if event == "PLAYER_ENTERING_WORLD" then
 			C_Timer.After(0.5, CooldownManagerUtils.RefreshVisibilityState)
