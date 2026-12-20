@@ -19,11 +19,11 @@ local CATEGORY_DEFINITIONS = {
 	{key = "expiringBuff", localeKey = "LID_BUFFREMINDERS_CATEGORY_EXPIRING", buffOnly = true},
 	{key = "trackedBuff", localeKey = "LID_BUFFREMINDERS_CATEGORY_BUFFS", abilityLocaleKey = "LID_ABILITYREMINDERS_CATEGORY_ABILITIES"},
 	{key = "hidden", titleGlobal = "COOLDOWN_VIEWER_SETTINGS_CATEGORY_NOT_IN_BAR", localeKey = "LID_BUFFREMINDERS_CATEGORY_HIDDEN", abilityLocaleKey = "LID_ABILITYREMINDERS_CATEGORY_HIDDEN"},
+	{key = "enchantProc", localeKey = "LID_ACTIVEBUFFS_CATEGORY_ENCHANT_PROCS", abilityLocaleKey = "LID_ACTIVEBUFFS_CATEGORY_ENCHANT_PROCS", enchantOnly = true},
 	{key = "notLearned", localeKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", abilityLocaleKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", readOnly = true},
 	{key = "activeBuff", localeKey = "LID_ACTIVEBUFFS_CATEGORY_TRACKED", activeOnly = true},
 	{key = "activeDebuff", localeKey = "LID_ACTIVEDEBUFFS_CATEGORY_TRACKED", activeOnly = true},
-	{key = "activeBar", localeKey = "LID_TRACKEDBARS_CATEGORY", activeOnly = true},
-	{key = "enchantProc", localeKey = "LID_ACTIVEBUFFS_CATEGORY_ENCHANT_PROCS", activeOnly = true, enchantOnly = true}
+	{key = "activeBar", localeKey = "LID_TRACKEDBARS_CATEGORY", activeOnly = true}
 }
 
 local ACTIVE_TAB_ATLAS = "icon_trackedbuffs"
@@ -49,12 +49,15 @@ local dragPreview
 local addBuffWindow
 
 local function IsCategoryVisible(definition)
-	if customMode == "active" then
-		if definition.enchantOnly then return CooldownManagerUtils.HasOwnedEnchantProcs and CooldownManagerUtils:HasOwnedEnchantProcs() == true end
-		return definition.activeOnly == true
-	end
+	if customMode == "active" then return definition.activeOnly == true end
 	if definition.activeOnly then return false end
-	return not definition.buffOnly or customMode ~= "ability"
+	if customMode == "ability" then
+		if definition.buffOnly then return false end
+		if definition.enchantOnly then return CooldownManagerUtils:IsForever() end
+		if definition.key == "hidden" or definition.key == "notLearned" then return CooldownManagerUtils.HasClassReactiveAbilities and CooldownManagerUtils:HasClassReactiveAbilities() == true end
+		return true
+	end
+	return not definition.enchantOnly
 end
 
 local function CanDropInCategory(definition, entry)
@@ -158,6 +161,7 @@ local function RestoreReminderProfile()
 		CooldownManagerUtils.activeBuffEntries = nil
 	end
 
+	if CooldownManagerUtils.reminderFrames and CooldownManagerUtils.reminderFrames.ability then CooldownManagerUtils.reminderFrames.ability.auraContainerFilterDirty = true end
 	CooldownManagerUtils:RefreshReminderSettings()
 	CooldownManagerUtils:UpdateReminderBar()
 	if reminderUndoButton then reminderUndoButton:Disable() end
@@ -363,18 +367,16 @@ end
 
 local function AddItemTooltipHint(tooltip, button)
 	if customMode == "active" then
-		if button.category and button.category.key == "enchantProc" then
-			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ENCHANTPROCS_TOOLTIP"), 0.5, 0.8, 1, true)
-		else
-			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_TOOLTIP"), 0.8, 0.8, 0.8, true)
-			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_DRAG"), 0.5, 0.8, 1, true)
-			tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
-		end
+		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_TOOLTIP"), 0.8, 0.8, 0.8, true)
+		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_DRAG"), 0.5, 0.8, 1, true)
+		tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
+	elseif button.category and button.category.key == "enchantProc" then
+		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ENCHANTPROCS_TOOLTIP"), 0.5, 0.8, 1, true)
 	elseif button.category.readOnly then
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_REMINDERS_NOT_LEARNED_TOOLTIP"), 0.6, 0.6, 0.6, true)
 	else
 		tooltip:AddLine(CooldownManagerUtils:Trans(customMode == "ability" and "LID_ABILITYREMINDERS_TOOLTIP" or "LID_BUFFREMINDERS_TOOLTIP"), 0.8, 0.8, 0.8, true)
-		tooltip:AddLine(CooldownManagerUtils:Trans("LID_BUFFREMINDERS_DRAG"), 0.5, 0.8, 1, true)
+		tooltip:AddLine(CooldownManagerUtils:Trans(button.entry and button.entry.enchantProc and "LID_ENCHANTPROCS_DRAG" or "LID_BUFFREMINDERS_DRAG"), 0.5, 0.8, 1, true)
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
 	end
 end
@@ -528,17 +530,9 @@ local function CreateCategoryFrame(parent, definition, index)
 end
 
 local function BuildActiveCategoryModels(byKey)
-	local tracked = {}
 	for _, entry in ipairs(CooldownManagerUtils:GetAllActiveEntries()) do
-		tracked[entry.spellID] = true
 		local key = entry.activeKind == "bar" and "activeBar" or entry.activeKind == "debuff" and "activeDebuff" or "activeBuff"
 		table.insert(byKey[key].entries, entry)
-	end
-
-	if byKey.enchantProc and CooldownManagerUtils.GetOwnedEnchantProcEntries then
-		for _, entry in ipairs(CooldownManagerUtils:GetOwnedEnchantProcEntries()) do
-			if not tracked[entry.spellID] then table.insert(byKey.enchantProc.entries, entry) end
-		end
 	end
 end
 
@@ -559,14 +553,21 @@ local function BuildCategoryModels()
 	for _, entry in ipairs(CooldownManagerUtils:GetAvailableBuffs()) do
 		if (entry.reactiveAbility == true) == (customMode == "ability") then
 			local layout = entry.isLearned ~= false and CooldownManagerUtils:GetReminderLayout(entry.spellID)
-			local categoryKey = entry.isLearned == false and "notLearned" or layout and layout.category or "hidden"
-			if entry.isLearned ~= false and not IsValidCategory(categoryKey) then categoryKey = "hidden" end
+			local categoryKey
+			if entry.isLearned == false then
+				categoryKey = "notLearned"
+			elseif entry.enchantProc then
+				categoryKey = (layout and layout.category == "trackedBuff" or not layout and CooldownManagerUtils:IsReminderSelected(entry.spellID)) and "trackedBuff" or "enchantProc"
+			else
+				categoryKey = layout and layout.category or "hidden"
+				if not IsValidCategory(categoryKey) then categoryKey = "hidden" end
+			end
 			table.insert(byKey[categoryKey].entries, entry)
 		end
 	end
 	for _, model in ipairs(models) do
 		table.sort(model.entries, function(left, right)
-			if model.readOnly then return left.name < right.name end
+			if model.readOnly or model.key == "enchantProc" then return left.name < right.name end
 			local leftLayout = CooldownManagerUtils:GetReminderLayout(left.spellID)
 			local rightLayout = CooldownManagerUtils:GetReminderLayout(right.spellID)
 			local leftOrder = leftLayout and leftLayout.order or math.huge

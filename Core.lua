@@ -765,8 +765,8 @@ function CooldownManagerUtils.GetPlayerClass()
 	return CooldownManagerUtils.playerClass
 end
 
-function CooldownManagerUtils:HasReactiveAbilities()
-	if self.hasReactiveAbilities ~= nil then return self.hasReactiveAbilities end
+function CooldownManagerUtils:HasClassReactiveAbilities()
+	if self.hasClassReactiveAbilities ~= nil then return self.hasClassReactiveAbilities end
 	local result = false
 	if self:HasRetailProcAbilities() then
 		result = true
@@ -775,6 +775,13 @@ function CooldownManagerUtils:HasReactiveAbilities()
 		if not class then return false end
 		result = self.foreverReactiveAbilityFamilies[class] ~= nil
 	end
+	self.hasClassReactiveAbilities = result
+	return result
+end
+
+function CooldownManagerUtils:HasReactiveAbilities()
+	if self.hasReactiveAbilities ~= nil then return self.hasReactiveAbilities end
+	local result = self:HasClassReactiveAbilities() or self:IsForever()
 	self.hasReactiveAbilities = result
 	return result
 end
@@ -2449,7 +2456,7 @@ function CooldownManagerUtils:SaveReminderLayout(categories)
 					order = order
 				}
 
-				if category.key ~= "hidden" then
+				if category.key ~= "hidden" and category.key ~= "enchantProc" then
 					selected[entry.spellID] = true
 				else
 					selected[entry.spellID] = nil
@@ -2460,6 +2467,7 @@ function CooldownManagerUtils:SaveReminderLayout(categories)
 
 	profile.layout = layout
 	profile.selected = selected
+	if self.reminderFrames.ability then self.reminderFrames.ability.auraContainerFilterDirty = true end
 	self:UpdateReminderBar()
 end
 
@@ -2712,6 +2720,7 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	end
 	AddKnownAuraSources(knownAuraSources, unlearnedAuraSources, learnedAuraSources, knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	CooldownManagerUtils.AddRetailProcAbilities(availableBuffs, availableBuffsBySpellID)
+	if CooldownManagerUtils.AddOwnedEnchantProcEntries then CooldownManagerUtils.AddOwnedEnchantProcEntries(availableBuffs, availableBuffsBySpellID) end
 	CooldownManagerUtils.AddCustomBuffSpells(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
 	table.sort(availableBuffs, function(left, right) return left.name < right.name end)
 	self:MigrateReminderSelection(availableBuffsBySpellID)
@@ -3995,6 +4004,7 @@ local function GetSavedEntry(spellID)
 	if entry then return entry end
 	local spellInfo = GetReminderSpellInfo(spellID)
 	if not spellInfo or not spellInfo.name then return end
+	local enchantProc = CooldownManagerUtils.GetEnchantProcBySpellID and CooldownManagerUtils.GetEnchantProcBySpellID(spellID)
 	return {
 		spellID = spellID,
 		name = spellInfo.name,
@@ -4005,9 +4015,10 @@ local function GetSavedEntry(spellID)
 		paladinSeal = IsPaladinSealSpell(spellID),
 		paladinAura = CooldownManagerUtils.IsPaladinAuraSpell(spellID),
 		hunterAspect = IsHunterAspectSpell(spellID),
-		reactiveAbility = CooldownManagerUtils.GetForeverReactiveAbilityFamily(spellID) ~= nil,
+		reactiveAbility = enchantProc ~= nil or CooldownManagerUtils.GetForeverReactiveAbilityFamily(spellID) ~= nil,
+		enchantProc = enchantProc,
 		groupBuff = IsPaladinBlessingSpell(spellID),
-		candidates = {spellID}
+		candidates = enchantProc and enchantProc.auraSpellIDs or {spellID}
 	}
 end
 
@@ -4802,7 +4813,7 @@ function CooldownManagerUtils.GetShamanTotemState(entry)
 end
 
 local function GetReadableAuraState(entry)
-	if entry.reactiveAbility then return CooldownManagerUtils.GetReactiveAbilityState(entry) end
+	if entry.reactiveAbility and not entry.enchantProc then return CooldownManagerUtils.GetReactiveAbilityState(entry) end
 	if entry.ammo then return CooldownManagerUtils.GetAmmoState(entry) end
 	if entry.healthstone then return CooldownManagerUtils.GetHealthstoneState() end
 	if entry.minimapTracking then return GetMinimapTrackingState() end
@@ -4959,7 +4970,7 @@ end
 
 local function GetAuraState(entry)
 	local present, aura = GetReadableAuraState(entry)
-	if present ~= nil or entry.weaponEnchant or entry.reactiveAbility or entry.minimapTracking or entry.ammo or entry.healthstone then return present, aura end
+	if present ~= nil or entry.weaponEnchant or (entry.reactiveAbility and not entry.enchantProc) or entry.minimapTracking or entry.ammo or entry.healthstone then return present, aura end
 	local viewerState = CooldownManagerUtils.GetCooldownViewerAuraState(entry)
 	if viewerState ~= nil then
 		if not viewerState then
@@ -5893,7 +5904,7 @@ function CooldownManagerUtils.GetMageArmorState(selected)
 	return false
 end
 
-CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS = {"entries", "seenEntries", "sharedPaladinState", "sharedPaladinSealState", "sharedHunterAspectState", "sharedShamanShieldState", "sharedMinimapTrackingState", "expiringEntries", "visibleEntries", "visibilityAlphas", "entryAlphas"}
+CooldownManagerUtils.REMINDER_BAR_SCRATCH_KEYS = {"entries", "seenEntries", "sharedPaladinState", "sharedPaladinSealState", "sharedHunterAspectState", "sharedShamanShieldState", "sharedMinimapTrackingState", "expiringEntries", "visibleEntries", "visibilityAlphas", "entryAlphas", "enchantEntries", "enchantAuras"}
 CooldownManagerUtils.reminderBarScratch = {}
 function CooldownManagerUtils.GetReminderBarScratch(reminderType)
 	local scratch = CooldownManagerUtils.reminderBarScratch[reminderType]
@@ -5951,6 +5962,9 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local visibleEntries = scratch.visibleEntries
 	local visibilityAlphas = scratch.visibilityAlphas
 	local entryAlphas = scratch.entryAlphas
+	local enchantEntries = scratch.enchantEntries
+	local enchantAuras = scratch.enchantAuras
+	local useAbilityAuraContainer = reminderType == "ability" and not editModeActive and not frame.auraContainerUnsupported
 	local warningTime = reminderType == "expiring" and self:GetExpiryWarningTime()
 	local layouts = profile.layout
 	local playerClass = self.GetPlayerClass()
@@ -5962,6 +5976,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			local entry = GetSavedEntry(spellID)
 			local available = self.availableBuffsBySpellID
 			if entry and available and next(available) ~= nil and available[entry.spellID] ~= entry then entry = nil end
+			if entry and entry.enchantProc and not self:IsEnchantProcOwned(entry.enchantProc) then entry = nil end
 			local entryLayout = entry and layouts[entry.spellID]
 			local entryBarType = entry and (entry.reactiveAbility and "ability" or entryLayout and entryLayout.category == "expiringBuff" and "expiring" or "buff")
 			if entry and entry.isLearned ~= false and entryBarType == reminderType and not seenEntries[entry] then
@@ -5976,6 +5991,9 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 				local skipOverrides = false
 				if not entryAllowed then
 					show = false
+					skipOverrides = true
+				elseif entry.enchantProc then
+					show = CooldownManagerUtils.EvaluateAbilityEnchantEntry(frame, entry, useAbilityAuraContainer, enchantEntries, enchantAuras)
 					skipOverrides = true
 				elseif entry.targetDebuff then
 					local present
@@ -6154,7 +6172,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 					end
 				end
 
-				if not editModeActive and show and frame.showTimer and not expiringEntries[entry] and not entry.ammo and CooldownManagerUtils.IsCooldownAboveDisplayTime(self:GetDisplaySpellID(entry), frame.cooldownDisplayTime) then show = false end
+				if not editModeActive and show and frame.showTimer and not expiringEntries[entry] and not entry.ammo and not entry.enchantProc and CooldownManagerUtils.IsCooldownAboveDisplayTime(self:GetDisplaySpellID(entry), frame.cooldownDisplayTime) then show = false end
 				if entry.tankOnly and InCombatLockdown() then show = false end
 				if editModeActive or show then visibleEntries[entry] = true end
 				if frame.fixedIconPositions or visibleEntries[entry] then table.insert(entries, entry) end
@@ -6165,7 +6183,18 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 
 	CooldownManagerUtils.reminderSortLayouts = layouts
 	table.sort(entries, CooldownManagerUtils.CompareReminderEntries)
+	if #enchantEntries > 1 then table.sort(enchantEntries, CooldownManagerUtils.CompareReminderEntries) end
 	local geometry = CooldownManagerUtils.GetReminderBarGeometry(frame)
+	if reminderType == "ability" then
+		for index, icon in ipairs(frame.icons) do
+			if icon.auraContainer and (editModeActive or not frame.fixedIconPositions or index > #entries) then
+				pcall(icon.auraContainer.Hide, icon.auraContainer)
+			end
+		end
+		if (editModeActive or frame.fixedIconPositions) and frame.auraContainer then
+			pcall(frame.auraContainer.Hide, frame.auraContainer)
+		end
+	end
 	local previousGlowingSpells = frame.glowingSpells or {}
 	local glowingSpells = frame.spareGlowingSpells or {}
 	wipe(glowingSpells)
@@ -6174,11 +6203,15 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 	local hasPowerCheckIcons = false
 	for index, entry in ipairs(entries) do
 		local icon = CooldownManagerUtils.PlaceReminderIcon(frame, index, geometry)
-		if not visibleEntries[entry] then
+		if entry.enchantProc then
+			if CooldownManagerUtils.UpdateAbilityEnchantSlot(frame, icon, entry, geometry, visibleEntries[entry], entryAlphas[entry] or 1, enchantAuras[entry]) then hasVisibleIcons = true end
+		elseif not visibleEntries[entry] then
+			if icon.auraContainer then pcall(icon.auraContainer.Hide, icon.auraContainer) end
 			icon.desatCheckPower = nil
 			CooldownManagerUtils.UpdateIconGlow(icon, false)
 			icon:Hide()
 		else
+			if icon.auraContainer then pcall(icon.auraContainer.Hide, icon.auraContainer) end
 			hasVisibleIcons = true
 			local expiring = expiringEntries[entry]
 			local previewPresent = editModeActive and not expiring and not entry.reactiveAbility and presenceCache[entry.spellID] == true and not CooldownManagerUtils.IsGroupBuffMissing(entry)
@@ -6239,7 +6272,146 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 
 	frame.hasPowerCheckIcons = hasPowerCheckIcons
 	frame.glowingSpells = glowingSpells
-	CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed and hasVisibleIcons)
+	if reminderType == "ability" and not editModeActive then
+		if frame.fixedIconPositions then
+			frame.auraContainerFilterDirty = nil
+			CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed and hasVisibleIcons)
+		elseif #enchantEntries > 0 then
+			CooldownManagerUtils.FinishAbilityEnchantFlowBar(frame, #entries, enchantEntries, entryAlphas, geometry, visibilityAllowed, hasVisibleIcons)
+		else
+			if frame.auraContainer then pcall(frame.auraContainer.Hide, frame.auraContainer) end
+			CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed and hasVisibleIcons)
+		end
+	else
+		CooldownManagerUtils.FinishReminderBar(frame, #entries, geometry, visibilityAllowed and hasVisibleIcons)
+	end
+end
+
+function CooldownManagerUtils.EvaluateAbilityEnchantEntry(frame, entry, useAbilityAuraContainer, enchantEntries, enchantAuras)
+	if editModeActive then return true end
+	if useAbilityAuraContainer then
+		if frame.fixedIconPositions then return true end
+		table.insert(enchantEntries, entry)
+		return false
+	end
+	local present, aura = GetAuraState(entry)
+	if present ~= nil then presenceCache[entry.spellID] = present end
+	enchantAuras[entry] = aura
+	return presenceCache[entry.spellID] == true
+end
+
+function CooldownManagerUtils.UpdateAbilityEnchantSlot(frame, icon, entry, geometry, visible, entryAlpha, enchantAura)
+	if editModeActive then
+		icon.desatCheckPower = nil
+		icon.entryVisibilityAlpha = 1
+		if icon.Overlay then icon.Overlay:SetAlpha(1) end
+		if icon.CountFrame then icon.CountFrame:SetAlpha(1) end
+		icon.Cooldown.useVisibilityAlpha = false
+		icon.Cooldown.visibilityAlpha = nil
+		icon.Cooldown.displayTime = 0
+		icon.Cooldown:Clear()
+		icon:SetAlpha(1)
+		icon.Texture:SetTexture(entry.iconID)
+		icon.Texture:SetDesaturated(false)
+		icon.Texture:SetAlpha(1)
+		icon:SetMouseClickEnabled(false)
+		icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
+		icon.spellID = entry.spellID
+		icon.GroupCount:SetText("")
+		icon.GroupCount:Hide()
+		CooldownManagerUtils.UpdateIconGlow(icon, false)
+		icon:Show()
+		return true
+	end
+	if not visible then
+		if icon.auraContainer then pcall(icon.auraContainer.Hide, icon.auraContainer) end
+		icon.desatCheckPower = nil
+		CooldownManagerUtils.UpdateIconGlow(icon, false)
+		icon:Hide()
+		return false
+	end
+	local slot = frame.fixedIconPositions and CooldownManagerUtils.GetActiveAuraContainer(frame, icon, entry, nil, false) or nil
+	if slot then
+		if icon.auraContainerEntry ~= entry or frame.auraContainerFilterDirty then
+			pcall(slot.SetAuraGroupCandidateFilters, slot, CooldownManagerUtils.ACTIVE_CONTAINER_GROUP, {
+				includeSpellIDs = CooldownManagerUtils.GetActiveBuffSpellFilter(entry, false, nil, false)
+			})
+			icon.auraContainerEntry = entry
+		end
+		pcall(function()
+			slot:ClearAllPoints()
+			slot:SetPoint("TOPLEFT", icon, "TOPLEFT", 0, 0)
+			slot:SetFlowLayoutAnchorPoint("TOPLEFT")
+			slot:SetScale(geometry.scale)
+			slot:SetAlpha(entryAlpha)
+			slot:Show()
+		end)
+		icon.desatCheckPower = nil
+		CooldownManagerUtils.UpdateIconGlow(icon, false)
+		icon:Hide()
+		return true
+	end
+	local present, aura = presenceCache[entry.spellID], enchantAura
+	if frame.fixedIconPositions and aura == nil then
+		local state, currentAura = GetAuraState(entry)
+		if state ~= nil then presenceCache[entry.spellID] = state end
+		present, aura = presenceCache[entry.spellID], currentAura
+	end
+	if present == true then
+		icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
+		CooldownManagerUtils.UpdateActiveBuffIcon(icon, entry, true, frame.showTimer ~= false, aura)
+		icon:SetAlpha(entryAlpha)
+		icon.desatCheckPower = nil
+		return true
+	end
+	icon.desatCheckPower = nil
+	CooldownManagerUtils.UpdateIconGlow(icon, false)
+	icon:Hide()
+	return false
+end
+
+function CooldownManagerUtils.FinishAbilityEnchantFlowBar(frame, reactiveCount, enchantEntries, entryAlphas, geometry, visibilityAllowed, hasVisibleIcons)
+	local container = CooldownManagerUtils.GetActiveAuraContainer(frame, frame, nil, enchantEntries, false)
+	if container then
+		for index = reactiveCount + 1, #frame.icons do
+			frame.icons[index].desatCheckPower = nil
+			CooldownManagerUtils.UpdateIconGlow(frame.icons[index], false)
+			frame.icons[index]:Hide()
+		end
+		local keyParts = {}
+		local enchantAlpha = 1
+		for _, entry in ipairs(enchantEntries) do
+			table.insert(keyParts, tostring(entry.spellID))
+			local alpha = entryAlphas[entry] or 1
+			if alpha < enchantAlpha then enchantAlpha = alpha end
+		end
+		local activeVisKey = table.concat(keyParts, ",")
+		if frame.activeVisibilityKey ~= activeVisKey then
+			frame.activeVisibilityKey = activeVisKey
+			frame.auraContainerFilterDirty = true
+		end
+		CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geometry, reactiveCount > 0, enchantEntries, false)
+		pcall(container.SetAlpha, container, enchantAlpha)
+		pcall(container.SetShown, container, true)
+		CooldownManagerUtils.FinishReminderBar(frame, reactiveCount > 0 and reactiveCount or #enchantEntries, geometry, visibilityAllowed)
+		return
+	end
+
+	local count = reactiveCount
+	for _, entry in ipairs(enchantEntries) do
+		local present, aura = GetAuraState(entry)
+		if present ~= nil then presenceCache[entry.spellID] = present end
+		if presenceCache[entry.spellID] == true then
+			count = count + 1
+			local icon = CooldownManagerUtils.PlaceReminderIcon(frame, count, geometry)
+			icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
+			CooldownManagerUtils.UpdateActiveBuffIcon(icon, entry, true, frame.showTimer ~= false, aura)
+			icon:SetAlpha(entryAlphas[entry] or 1)
+			icon.desatCheckPower = nil
+			hasVisibleIcons = true
+		end
+	end
+	CooldownManagerUtils.FinishReminderBar(frame, count, geometry, visibilityAllowed and hasVisibleIcons)
 end
 
 function CooldownManagerUtils.CompareReminderEntries(left, right)
@@ -6625,11 +6797,12 @@ end
 CooldownManagerUtils.ACTIVE_CONTAINER_GROUP = "activeBuffs"
 CooldownManagerUtils.ACTIVE_DEBUFF_CONTAINER_GROUP = "activeDebuffs"
 
-function CooldownManagerUtils.GetActiveBuffSpellFilter(onlyEntry, harmful)
+function CooldownManagerUtils.GetActiveBuffSpellFilter(onlyEntry, harmful, entriesOverride, isActiveMode)
 	local includeSpellIDs = {}
 	local names = {}
-	for _, entry in ipairs(onlyEntry and {onlyEntry} or CooldownManagerUtils:GetActiveBuffEntries()) do
-		local entryAllowed = editModeActive or not CooldownManagerUtils.EvaluateEntryVisibility or CooldownManagerUtils.EvaluateEntryVisibility(entry, true)
+	local activeMode = isActiveMode ~= false
+	for _, entry in ipairs(onlyEntry and {onlyEntry} or entriesOverride or CooldownManagerUtils:GetActiveBuffEntries()) do
+		local entryAllowed = editModeActive or not CooldownManagerUtils.EvaluateEntryVisibility or CooldownManagerUtils.EvaluateEntryVisibility(entry, activeMode)
 		if (entry.harmful == true) == harmful and entryAllowed then
 			names[entry.name] = true
 			includeSpellIDs[entry.spellID] = true
@@ -6646,8 +6819,9 @@ function CooldownManagerUtils.GetActiveBuffSpellFilter(onlyEntry, harmful)
 	return includeSpellIDs
 end
 
-function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, showTooltips)
-	button:SetSize(BUFF_ICON_SIZE, BUFF_ICON_SIZE)
+function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, showTooltips, iconSize)
+	iconSize = iconSize or BUFF_ICON_SIZE
+	button:SetSize(iconSize, iconSize)
 	local icon = button:CreateTexture(nil, "ARTWORK")
 	icon:SetAllPoints()
 	local mask = button:CreateMaskTexture()
@@ -6657,8 +6831,9 @@ function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, show
 	button:SetIcon(icon)
 	local overlay = button:CreateTexture(nil, "OVERLAY")
 	overlay:SetAtlas("UI-HUD-CoolDownManager-IconOverlay")
-	overlay:SetPoint("TOPLEFT", -8, 7)
-	overlay:SetPoint("BOTTOMRIGHT", 8, -7)
+	local overlayInset = iconSize == ICON_SIZE and 9 or 8
+	overlay:SetPoint("TOPLEFT", -overlayInset, overlayInset - 1)
+	overlay:SetPoint("BOTTOMRIGHT", overlayInset, 1 - overlayInset)
 	local cooldownFont, countFont, fontPath, cooldownSize, countSize, fontFlags = CooldownManagerUtils.EnsureTextFonts()
 	local font = cooldownFont and CooldownManagerUtils.COOLDOWN_TEXT_FONT_NAME or (_G[ICON_COUNTDOWN_FONT] and ICON_COUNTDOWN_FONT or "NumberFontNormal")
 	local countFontName = countFont and CooldownManagerUtils.COUNT_TEXT_FONT_NAME or font
@@ -6707,16 +6882,17 @@ function CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, show
 	if not showTooltips then pcall(button.EnableMouse, button, false) end
 end
 
-function CooldownManagerUtils.CreateActiveAuraContainer(frame, showTimer, showTooltips, entry, hasDebuffGroup)
+function CooldownManagerUtils.CreateActiveAuraContainer(frame, showTimer, showTooltips, entry, hasDebuffGroup, entriesOverride, isActiveMode)
 	local ok, container = pcall(CreateFrame, "AuraContainer", nil, frame, "CustomAuraContainerTemplate")
 	if not ok or not container then return end
+	local iconSize = frame.iconBaseSize or BUFF_ICON_SIZE
 	local setupOK = pcall(function()
 		container:SetUnit("player")
 		local function AddGroup(group, filter, harmful)
 			container:AddAuraGroup(group, filter, {
-				initializeFrame = function(button) CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, showTooltips) end,
+				initializeFrame = function(button) CooldownManagerUtils.InitializeActiveAuraButton(button, showTimer, showTooltips, iconSize) end,
 				candidateFilters = {
-					includeSpellIDs = CooldownManagerUtils.GetActiveBuffSpellFilter(entry, harmful)
+					includeSpellIDs = CooldownManagerUtils.GetActiveBuffSpellFilter(entry, harmful, entriesOverride, isActiveMode)
 				}
 			})
 		end
@@ -6734,12 +6910,13 @@ function CooldownManagerUtils.CreateActiveAuraContainer(frame, showTimer, showTo
 	return container
 end
 
-function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry)
+function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry, entriesOverride, isActiveMode)
 	if state.auraContainerUnsupported then return end
-	local hasDebuffGroup = entry and entry.harmful or not entry and CooldownManagerUtils:HasActiveDebuffEntries()
+	local hasDebuffGroup = entry and entry.harmful or not entry and isActiveMode ~= false and CooldownManagerUtils:HasActiveDebuffEntries()
 	local cooldownScale = CooldownManagerUtils.GetCooldownTextScale and math.floor(CooldownManagerUtils:GetCooldownTextScale() * 100 + 0.5) or 100
 	local countScale = CooldownManagerUtils.GetCountTextScale and math.floor(CooldownManagerUtils:GetCountTextScale() * 100 + 0.5) or 100
-	local key = ((frame.showTimer ~= false and 1 or 0) + (frame.showTooltips ~= false and 2 or 0) + (hasDebuffGroup == true and 4 or 0)) .. ":" .. cooldownScale .. ":" .. countScale
+	local iconSize = frame.iconBaseSize or BUFF_ICON_SIZE
+	local key = ((frame.showTimer ~= false and 1 or 0) + (frame.showTooltips ~= false and 2 or 0) + (hasDebuffGroup == true and 4 or 0)) .. ":" .. cooldownScale .. ":" .. countScale .. ":" .. iconSize
 	if state.auraContainer and state.auraContainerKey == key then return state.auraContainer end
 	if state.auraContainer then
 		pcall(state.auraContainer.SetEnabled, state.auraContainer, false)
@@ -6747,7 +6924,7 @@ function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry)
 		state.auraContainer = nil
 	end
 
-	local container = CooldownManagerUtils.CreateActiveAuraContainer(frame, frame.showTimer ~= false, frame.showTooltips ~= false, entry, hasDebuffGroup)
+	local container = CooldownManagerUtils.CreateActiveAuraContainer(frame, frame.showTimer ~= false, frame.showTooltips ~= false, entry, hasDebuffGroup, entriesOverride, isActiveMode)
 	if not container then
 		state.auraContainerUnsupported = true
 		return
@@ -6760,39 +6937,63 @@ function CooldownManagerUtils.GetActiveAuraContainer(frame, state, entry)
 	return container
 end
 
-function CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geometry)
+function CooldownManagerUtils.LayoutActiveAuraContainer(frame, container, geometry, trailingAttach, entriesOverride, isActiveMode)
 	local axis = AnchorUtil.FlowLayoutAxis
 	local direction = AnchorUtil.FlowDirection
-	local point, horizontalDirection, verticalDirection = "TOPLEFT", direction.Right, direction.Down
-	if geometry.horizontal and not geometry.forward then
-		point, horizontalDirection = "TOPRIGHT", direction.Left
-	elseif not geometry.horizontal and not geometry.forward then
-		point, verticalDirection = "BOTTOMLEFT", direction.Up
+	local flowAnchorPoint, horizontalDirection, verticalDirection = "TOPLEFT", direction.Right, direction.Down
+	local containerPoint, relativePoint = "CENTER", "CENTER"
+	local gap = geometry.padding / geometry.scale
+	local xOff, yOff = 0, 0
+	if geometry.horizontal then
+		if geometry.forward then
+			if trailingAttach then
+				containerPoint, relativePoint, xOff = "TOPLEFT", "TOPRIGHT", gap
+			end
+		else
+			flowAnchorPoint, horizontalDirection = "TOPRIGHT", direction.Left
+			if trailingAttach then
+				containerPoint, relativePoint, xOff = "TOPRIGHT", "TOPLEFT", -gap
+			end
+		end
+	else
+		if geometry.forward then
+			if trailingAttach then
+				containerPoint, relativePoint, yOff = "TOPLEFT", "BOTTOMLEFT", -gap
+			end
+		else
+			flowAnchorPoint, verticalDirection = "BOTTOMLEFT", direction.Up
+			if trailingAttach then
+				containerPoint, relativePoint, yOff = "BOTTOMLEFT", "TOPLEFT", gap
+			end
+		end
 	end
 
-	if not frame.auraContainerFilterDirty and frame.auraLayoutContainer == container and frame.auraLayoutPoint == point and frame.auraLayoutScale == geometry.scale and frame.auraLayoutPadding == geometry.padding and frame.auraLayoutHorizontal == geometry.horizontal and frame.auraLayoutDebuff == frame.auraContainerHasDebuffGroup then return end
+	local attachFlag = trailingAttach == true
+	if not frame.auraContainerFilterDirty and frame.auraLayoutContainer == container and frame.auraLayoutPoint == flowAnchorPoint and frame.auraLayoutTrailing == attachFlag and frame.auraLayoutScale == geometry.scale and frame.auraLayoutPadding == geometry.padding and frame.auraLayoutHorizontal == geometry.horizontal and frame.auraLayoutDebuff == frame.auraContainerHasDebuffGroup then return end
 	frame.auraLayoutContainer = container
-	frame.auraLayoutPoint = point
+	frame.auraLayoutPoint = flowAnchorPoint
+	frame.auraLayoutTrailing = attachFlag
 	frame.auraLayoutScale = geometry.scale
 	frame.auraLayoutPadding = geometry.padding
 	frame.auraLayoutHorizontal = geometry.horizontal
 	frame.auraLayoutDebuff = frame.auraContainerHasDebuffGroup
 	local ok = pcall(function()
 		container:ClearAllPoints()
-		container:SetPoint(point, frame, point, 0, 0)
+		container:SetPoint(containerPoint, frame, relativePoint, xOff, yOff)
 		container:SetScale(geometry.scale)
 		container:SetFlowLayoutAxis(geometry.horizontal and axis.Horizontal or axis.Vertical)
-		container:SetFlowLayoutAnchorPoint(point)
+		container:SetFlowLayoutAnchorPoint(flowAnchorPoint)
 		container:SetFlowLayoutGrowthDirection(horizontalDirection, verticalDirection)
 		local function UpdateGroup(group, harmful)
 			container:SetAuraGroupLayout(group, {
-				elementSpacing = geometry.padding / geometry.scale,
-				lineSpacing = geometry.padding / geometry.scale
+				elementSpacing = gap,
+				lineSpacing = gap,
+				groupSpacing = gap
 			})
 
 			if frame.auraContainerFilterDirty then
 				container:SetAuraGroupCandidateFilters(group, {
-					includeSpellIDs = CooldownManagerUtils.GetActiveBuffSpellFilter(nil, harmful)
+					includeSpellIDs = CooldownManagerUtils.GetActiveBuffSpellFilter(nil, harmful, entriesOverride, isActiveMode)
 				})
 			end
 		end

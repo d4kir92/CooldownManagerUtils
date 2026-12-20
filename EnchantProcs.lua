@@ -292,10 +292,35 @@ function CooldownManagerUtils:GetOwnedEnchantProcEntries()
 	return entries
 end
 
+function CooldownManagerUtils.AddOwnedEnchantProcEntries(availableBuffs, availableBuffsBySpellID)
+	if not CooldownManagerUtils:IsForever() then return end
+	for _, spell in ipairs(CooldownManagerUtils:GetOwnedEnchantProcEntries()) do
+		if not availableBuffsBySpellID[spell.spellID] then
+			local entry = {
+				spellID = spell.spellID,
+				name = spell.name,
+				iconID = spell.iconID,
+				defaultCategory = "enchantProc",
+				reactiveAbility = true,
+				enchantProc = spell.enchantProc,
+				isLearned = true,
+				candidates = spell.candidates
+			}
+			availableBuffsBySpellID[entry.spellID] = entry
+			table.insert(availableBuffs, entry)
+		end
+	end
+end
+
 function CooldownManagerUtils:OnEnchantInventoryChanged()
 	ownedDirty = true
 	if not self:IsForever() then return end
-	if RefreshOwnedStates() then self:OnActiveBuffsChanged() end
+	if RefreshOwnedStates() then
+		local abilityFrame = self.reminderFrames and self.reminderFrames.ability
+		if abilityFrame then abilityFrame.auraContainerFilterDirty = true end
+		self:OnActiveBuffsChanged()
+		if self.ScheduleAvailableBuffsRefresh then self:ScheduleAvailableBuffsRefresh() end
+	end
 end
 
 function CooldownManagerUtils:OnBankFrameChanged(isOpen)
