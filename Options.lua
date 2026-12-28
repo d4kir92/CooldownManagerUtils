@@ -10,7 +10,8 @@ local OPTION_DEFAULTS = {
 	EXPIRYWARNINGTIME = 5,
 	AMMOWARNINGCOUNT = 200,
 	COOLDOWNTEXTSCALE = 100,
-	COUNTTEXTSCALE = 100
+	COUNTTEXTSCALE = 100,
+	ALLOWGROUPDODGEPROC = false
 }
 
 CooldownManagerUtils.LANGUAGES = {{"English", "enUS"}, {"Deutsch", "deDE"}, {"Español (España)", "esES"}, {"Español (México)", "esMX"}, {"Français", "frFR"}, {"Italiano", "itIT"}, {"한국어", "koKR"}, {"Português (Brasil)", "ptBR"}, {"Русский", "ruRU"}, {"简体中文", "zhCN"}, {"繁體中文", "zhTW"}}
@@ -80,6 +81,10 @@ function CooldownManagerUtils:GetCountTextScale()
 	local scale = tonumber(self:GetOption("COUNTTEXTSCALE"))
 	if not scale or scale < 50 then return 1 end
 	return math.min(scale, 300) / 100
+end
+
+function CooldownManagerUtils:IsGroupDodgeProcAllowed()
+	return self:GetOption("ALLOWGROUPDODGEPROC") == true
 end
 
 function CooldownManagerUtils:ToggleOptions()
@@ -255,6 +260,27 @@ function CooldownManagerUtils:InitOptions()
 		["decimals"] = 0,
 		["func"] = function(value) SetOption("EXPIRYWARNINGTIME", value) end
 	})
+
+	if self:IsForever() then
+		optionsWindow:AddCategory({
+			["label"] = "LID_ABILITYREMINDERS",
+			["key"] = "PROCREMINDERS",
+			["search"] = "PROCREMINDERS OVERPOWER DODGE WARRIOR"
+		})
+
+		optionsWindow:AddCheckbox({
+			["label"] = "LID_ALLOWGROUPDODGEPROC",
+			["tooltip"] = "LID_ALLOWGROUPDODGEPROC_TOOLTIP",
+			["search"] = "ALLOWGROUPDODGEPROC OVERPOWER DODGE GROUP WARRIOR STANCE",
+			["added"] = "2026-12-28",
+			["value"] = self:IsGroupDodgeProcAllowed(),
+			["func"] = function(value)
+				local allowed = value == true
+				if not allowed and CooldownManagerUtils.targetDodgeState then CooldownManagerUtils.targetDodgeState.time = nil end
+				SetOption("ALLOWGROUPDODGEPROC", allowed)
+			end
+		})
+	end
 
 	optionsWindow:AddCategory({
 		["label"] = "LID_TEXT",

@@ -429,6 +429,7 @@ local function CreateItemButton(parent, index)
 		if GameTooltip:NumLines() == 0 then GameTooltip:SetText(self.entry.name) end
 		GameTooltip:AddLine("ID: " .. tostring(displaySpellID), 0.5, 0.5, 0.5)
 		AddEnchantProcTooltip(GameTooltip, self.entry)
+		if CooldownManagerUtils.AddReactiveProcTooltip then CooldownManagerUtils.AddReactiveProcTooltip(GameTooltip, displaySpellID) end
 		if not self.category.readOnly and self.category.key ~= "enchantProc" and CooldownManagerUtils.FormatVisibilitySummary then
 			local rules = CooldownManagerUtils:GetEntryVisibilityRules(self.entry.spellID, customMode == "active")
 			local summary = CooldownManagerUtils.FormatVisibilitySummary(rules, false)

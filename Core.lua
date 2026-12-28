@@ -414,13 +414,24 @@ CooldownManagerUtils.foreverReactiveAbilityFamilies = {
 	SHAMAN = {
 		{
 			spells = {17364},
-			cooldownReset = true
+			cooldownReset = true,
+			talentSpell = 1223031
 		},
 		{
 			spells = {408505},
 			instantCastSpell = 403,
 			stackAura = 408505,
 			minStacks = 5,
+			allowPassive = true,
+			alwaysUsableGlow = true
+		}
+	},
+	WARLOCK = {
+		{
+			spells = {17941},
+			instantCastSpell = 686,
+			stackAura = 17941,
+			talentSpell = 18094,
 			allowPassive = true,
 			alwaysUsableGlow = true
 		}
@@ -749,6 +760,23 @@ local function GetSpellNameSafe(spellID)
 	if IsSecret(name) or type(name) ~= "string" then return end
 	CooldownManagerUtils.spellNameCache[spellID] = name
 	return name
+end
+CooldownManagerUtils.GetSpellNameSafe = GetSpellNameSafe
+
+function CooldownManagerUtils.AddReactiveProcTooltip(tooltip, spellID)
+	if not tooltip or type(spellID) ~= "number" then return end
+	local family = CooldownManagerUtils.GetForeverReactiveAbilityFamily(spellID)
+	if not family then return end
+	local talentName = family.talentSpell and GetSpellNameSafe(family.talentSpell) or nil
+	if family.cooldownReset then
+		if talentName then
+			tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_PROCREMINDER_COOLDOWN_RESET_TALENT"), talentName), 0.25, 0.85, 0.75, true)
+		else
+			tooltip:AddLine(CooldownManagerUtils:Trans("LID_PROCREMINDER_COOLDOWN_RESET"), 0.25, 0.85, 0.75, true)
+		end
+	elseif talentName then
+		tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_PROCREMINDER_TALENT"), talentName), 0.25, 0.85, 0.75, true)
+	end
 end
 
 function CooldownManagerUtils:HasRetailProcAbilities()
@@ -3949,6 +3977,7 @@ local function CreateReminderIcon(parent, index)
 		if not self.spellID or parent.showTooltips == false then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetSpellByID(self.spellID)
+		if parent.reminderType == "ability" then CooldownManagerUtils.AddReactiveProcTooltip(GameTooltip, self.spellID) end
 		GameTooltip:Show()
 	end)
 
@@ -4359,12 +4388,19 @@ local function GetMinimapTrackingState()
 	return state
 end
 
+function CooldownManagerUtils.GetSpellBaseCooldownSeconds(spellID)
+	if type(GetSpellBaseCooldown) ~= "function" then return nil end
+	local ok, cooldownMS = pcall(GetSpellBaseCooldown, spellID)
+	if not ok or IsSecret(cooldownMS) or type(cooldownMS) ~= "number" or cooldownMS <= 1500 then return nil end
+	return cooldownMS / 1000
+end
+
 function CooldownManagerUtils.GetSpellCooldownEnd(spellID)
 	local startTime, duration
 	if C_Spell and type(C_Spell.GetSpellCooldown) == "function" then
 		local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
 		if not ok or type(info) ~= "table" then return end
-		if info.isOnGCD == true then return 0 end
+		if not IsSecret(info.isOnGCD) and info.isOnGCD == true then return 0 end
 		startTime, duration = info.startTime, info.duration
 	elseif type(_G.GetSpellCooldown) == "function" then
 		local ok, start, length = pcall(_G.GetSpellCooldown, spellID)
@@ -4376,7 +4412,66 @@ function CooldownManagerUtils.GetSpellCooldownEnd(spellID)
 
 	if IsSecret(startTime) or IsSecret(duration) or type(startTime) ~= "number" or type(duration) ~= "number" then return end
 	if startTime <= 0 or duration <= 1.5 then return 0 end
-	return startTime + duration
+	return startTime + duration, duration
+end
+
+function CooldownManagerUtils:OnCooldownResetSpellCast(spellID)
+	local state = self.cooldownResetState[spellID]
+	if not state then
+		state = {}
+		self.cooldownResetState[spellID] = state
+	end
+
+	local now = GetTime()
+	local changed = state.activeUntil ~= nil
+	state.activeUntil = nil
+	local endTime, duration = self.GetSpellCooldownEnd(spellID)
+	if endTime and endTime > now then
+		state.endTime = endTime
+		if duration and duration > 1.5 then state.knownDuration = duration end
+		state.secretWindowStart = nil
+		state.secretWindowEnd = nil
+	else
+		local cdDuration = state.knownDuration or self.GetSpellBaseCooldownSeconds(spellID)
+		if cdDuration and cdDuration > 1.5 then
+			local windowEnd = now + cdDuration - 0.5
+			if windowEnd > now + 0.2 then
+				state.secretWindowStart = now + 0.2
+				state.secretWindowEnd = windowEnd
+				C_Timer.After(0.25, function() CooldownManagerUtils:ScheduleReminderUpdate() end)
+				C_Timer.After(windowEnd - now + 0.05, function() CooldownManagerUtils:ScheduleReminderUpdate() end)
+				changed = true
+			end
+		end
+	end
+
+	if changed then self:ScheduleReminderUpdate() end
+end
+
+function CooldownManagerUtils:UpdateCooldownResetSpell(spellID, now)
+	local endTime, duration = self.GetSpellCooldownEnd(spellID)
+	if not endTime then return end
+	local state = self.cooldownResetState[spellID]
+	if not state then
+		state = {}
+		self.cooldownResetState[spellID] = state
+	end
+
+	state.secretWindowStart = nil
+	state.secretWindowEnd = nil
+	if endTime > now then
+		if duration and duration > 1.5 then state.knownDuration = duration end
+		if state.activeUntil then
+			state.activeUntil = nil
+			self:ScheduleReminderUpdate()
+		end
+	elseif state.endTime and state.endTime > now + 0.5 then
+		state.activeUntil = state.endTime
+		C_Timer.After(state.endTime - now + 0.05, function() CooldownManagerUtils:ScheduleReminderUpdate() end)
+		self:ScheduleReminderUpdate()
+	end
+
+	state.endTime = endTime
 end
 
 function CooldownManagerUtils:UpdateCooldownResetFamilies()
@@ -4386,37 +4481,44 @@ function CooldownManagerUtils:UpdateCooldownResetFamilies()
 	for _, family in ipairs(self.foreverReactiveAbilityFamilies[class] or {}) do
 		if family.cooldownReset then
 			for _, spellID in ipairs(family.spells) do
-				local endTime = self.GetSpellCooldownEnd(spellID)
-				if endTime then
-					local state = self.cooldownResetState[spellID]
-					if not state then
-						state = {}
-						self.cooldownResetState[spellID] = state
-					end
-
-					if endTime > now then
-						if state.activeUntil then
-							state.activeUntil = nil
-							self:ScheduleReminderUpdate()
-						end
-					elseif state.endTime and state.endTime > now + 0.5 then
-						state.activeUntil = state.endTime
-						C_Timer.After(state.endTime - now + 0.05, function() CooldownManagerUtils:ScheduleReminderUpdate() end)
-						self:ScheduleReminderUpdate()
-					end
-
-					state.endTime = endTime
-				end
+				self:UpdateCooldownResetSpell(spellID, now)
 			end
 		end
 	end
 end
 
+function CooldownManagerUtils.GetCooldownResetSpellState(spellID, now)
+	local state = CooldownManagerUtils.cooldownResetState[spellID]
+	if not state then return false end
+	if state.activeUntil and state.activeUntil > now then return true end
+	if not state.secretWindowEnd then return false end
+	if now >= state.secretWindowEnd then
+		state.secretWindowStart = nil
+		state.secretWindowEnd = nil
+		return false
+	end
+
+	if now < (state.secretWindowStart or 0) then return false end
+	local onCooldown, _, _, _, _, secret, isZero = CooldownManagerUtils.GetSpellCooldownState(spellID)
+	if not secret then
+		if onCooldown then return false end
+		state.activeUntil = state.secretWindowEnd
+		state.secretWindowStart = nil
+		state.secretWindowEnd = nil
+		return true
+	end
+
+	if isZero == nil or not C_CurveUtil or type(C_CurveUtil.EvaluateColorValueFromBoolean) ~= "function" then return false end
+	local ok, alpha = pcall(C_CurveUtil.EvaluateColorValueFromBoolean, isZero, 1, 0)
+	if ok then return true, alpha end
+	return false
+end
+
 function CooldownManagerUtils.IsCooldownResetActive(family)
 	local now = GetTime()
 	for _, spellID in ipairs(family.spells) do
-		local state = CooldownManagerUtils.cooldownResetState[spellID]
-		if state and state.activeUntil and state.activeUntil > now then return true end
+		local active, alpha = CooldownManagerUtils.GetCooldownResetSpellState(spellID, now)
+		if active then return true, alpha end
 	end
 	return false
 end
@@ -4509,8 +4611,14 @@ end
 function CooldownManagerUtils.IsForeverPassiveTalentLearned(spellID)
 	if CooldownManagerUtils.IsSpellRankKnown(spellID) then return true end
 	local spellName = GetSpellNameSafe(spellID)
-	if not spellName then return false end
-	if CooldownManagerUtils.HasSpellBookSpellName(spellName) or CooldownManagerUtils.HasTraitTalentName(spellName) or CooldownManagerUtils.HasSpecializationTalentName(spellName) then return true end
+	if spellName and (CooldownManagerUtils.HasSpellBookSpellName(spellName) or CooldownManagerUtils.HasTraitTalentName(spellName) or CooldownManagerUtils.HasSpecializationTalentName(spellName)) then return true end
+	local family = CooldownManagerUtils.GetForeverReactiveAbilityFamily(spellID)
+	local talentSpellID = family and family.talentSpell
+	if talentSpellID and talentSpellID ~= spellID then
+		if CooldownManagerUtils.IsSpellRankKnown(talentSpellID) then return true end
+		local talentName = GetSpellNameSafe(talentSpellID)
+		if talentName and (CooldownManagerUtils.HasSpellBookSpellName(talentName) or CooldownManagerUtils.HasTraitTalentName(talentName) or CooldownManagerUtils.HasSpecializationTalentName(talentName)) then return true end
+	end
 	if C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" and not IsAuraSecretNow(spellID) then
 		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, spellID)
 		if ok and not IsSecret(aura) and aura ~= nil then return true end
@@ -4525,8 +4633,9 @@ function CooldownManagerUtils.GetInstantCastStackProcState(family)
 		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, auraSpellID)
 		if ok and not IsSecret(aura) then
 			if aura == nil then return false end
+			if not family.minStacks then return true end
 			local stacks = aura.applications
-			if not IsSecret(stacks) and type(stacks) == "number" then return stacks >= (family.minStacks or 5) end
+			if not IsSecret(stacks) and type(stacks) == "number" then return stacks >= family.minStacks end
 		end
 	end
 
@@ -5487,10 +5596,10 @@ function CooldownManagerUtils.GetSpellCooldownState(spellID)
 
 	if not resolved and C_Spell.GetSpellCooldown then
 		local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
-		if ok and type(info) == "table" and info.isOnGCD ~= true and info.isEnabled ~= false then
+		if ok and type(info) == "table" and (IsSecret(info.isOnGCD) or info.isOnGCD ~= true) and (IsSecret(info.isEnabled) or info.isEnabled ~= false) then
 			local start, length = info.startTime, info.duration
 			if IsSecret(start) or IsSecret(length) then
-				onCooldown = info.isActive == true
+				onCooldown = not IsSecret(info.isActive) and info.isActive == true
 			elseif type(start) == "number" and type(length) == "number" and start > 0 and length > 1.5 and start + length > now then
 				onCooldown = true
 				startTime = start
@@ -7372,6 +7481,7 @@ function CooldownManagerUtils:OnPlayerSpellCast(spellID)
 		self.targetDodgeState.time = nil
 		self:ScheduleReminderUpdate()
 	end
+	if reactiveFamily and reactiveFamily.cooldownReset then self:OnCooldownResetSpellCast(spellID) end
 
 	local spellName = GetSpellNameSafe(spellID)
 	if GetWeaponEnchantCatalogFamily(spellID, spellName) then
@@ -7465,7 +7575,8 @@ end
 
 function CooldownManagerUtils:OnTargetCombatEvent(action)
 	if not self:IsForever() or IsSecret(action) or action ~= "DODGE" then return end
-	if self.combatLogActive or IsInGroup() then return end
+	if self.combatLogActive then return end
+	if IsInGroup() and not (self.IsGroupDodgeProcAllowed and self:IsGroupDodgeProcAllowed()) then return end
 	self:OnTargetDodge()
 end
 
@@ -7660,6 +7771,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
 		wipe(presenceCache)
 		wipe(CooldownManagerUtils.reactivePresenceCache)
+		wipe(CooldownManagerUtils.cooldownResetState)
 		wipe(groupBuffCache)
 		wipe(auraExpirationCache)
 		wipe(auraChargeCache)
