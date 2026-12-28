@@ -3,9 +3,9 @@ local _, _, CreateFrame = CooldownManagerUtils.TraceEnv("options")
 local optionsWindow = nil
 local cdmButton = nil
 local ICON = CooldownManagerUtils:GetAddonIcon()
-local DEFAULT_WIDTH = 420
-local DEFAULT_HEIGHT = 420
-local MIN_WIDTH = 400
+local DEFAULT_WIDTH = 680
+local DEFAULT_HEIGHT = 500
+local MIN_WIDTH = 580
 local OPTION_DEFAULTS = {
 	EXPIRYWARNINGTIME = 5,
 	AMMOWARNINGCOUNT = 200,
@@ -21,14 +21,19 @@ for _, info in ipairs(CooldownManagerUtils.LANGUAGES) do
 end
 
 local languageCallbacks = {}
+local function GetGlobalDB()
+	CooldownManagerUtilsGlobalDB = CooldownManagerUtilsGlobalDB or {}
+	return CooldownManagerUtilsGlobalDB
+end
+
 function CooldownManagerUtils:GetLanguage()
 	local lang = type(CooldownManagerUtilsGlobalDB) == "table" and CooldownManagerUtilsGlobalDB.LANGUAGE or nil
 	if languageNames[lang] then return lang end
 	return languageNames[GetLocale()] and GetLocale() or "enUS"
 end
 
-function CooldownManagerUtils:GetLanguageName()
-	return languageNames[self:GetLanguage()]
+function CooldownManagerUtils:GetLanguageName(lang)
+	return languageNames[lang or self:GetLanguage()] or (lang or self:GetLanguage())
 end
 
 local LibTrans = CooldownManagerUtils.Trans
@@ -42,8 +47,14 @@ end
 
 function CooldownManagerUtils:SetLanguage(lang)
 	if not languageNames[lang] or lang == self:GetLanguage() then return end
-	CooldownManagerUtilsGlobalDB = CooldownManagerUtilsGlobalDB or {}
-	CooldownManagerUtilsGlobalDB.LANGUAGE = lang ~= GetLocale() and lang or nil
+	local db = GetGlobalDB()
+	db.LANGUAGE = lang ~= GetLocale() and lang or nil
+	if self.UI ~= nil and self.UI.windows ~= nil then
+		for win in pairs(self.UI.windows) do
+			if win.RefreshLanguage then win:RefreshLanguage() end
+		end
+	end
+	if self.WhatsNew ~= nil and self.WhatsNew.RefreshLanguage then self.WhatsNew:RefreshLanguage() end
 	for _, callback in ipairs(languageCallbacks) do
 		callback()
 	end
@@ -104,104 +115,46 @@ local function SetOption(key, value)
 	CooldownManagerUtils:ScheduleReminderUpdate()
 end
 
-local function AddLanguageSelector(window)
-	window.languageRefresh = {}
-	for _, method in ipairs({"AddCategory", "AddCheckbox", "AddSlider"}) do
-		local add = window[method]
-		window[method] = function(self, tab)
-			local key = tab.label
-			local widget = add(self, tab)
-			local element = self.elements[#self.elements]
-			local function Refresh()
-				local text = CooldownManagerUtils:Trans(key)
-				if method == "AddSlider" then
-					widget.Label:SetText(text .. ": " .. tostring(widget.value))
-				else
-					widget.Label:SetText(text)
-				end
-
-				CooldownManagerUtils.UI:SetLabel(element, text)
-				CooldownManagerUtils.UI:RefreshNewBadge(widget)
-				CooldownManagerUtils.UI:RefreshNewBadge(widget:GetParent())
+local function EnsureDesignAndWhatsNew()
+	if CooldownManagerUtils.GetDesign == nil then
+		CooldownManagerUtils:InitAddonDesign({
+			["getDB"] = GetGlobalDB,
+			["key"] = "DESIGN",
+			["default"] = "modern"
+		})
+	end
+	if CooldownManagerUtils.WhatsNew == nil then
+		local db = GetGlobalDB()
+		db.WHATSNEW = db.WHATSNEW or {}
+		CooldownManagerUtils.WhatsNew = CooldownManagerUtils:CreateUIWhatsNew({
+			["name"] = "CooldownManagerUtilsWhatsNew",
+			["title"] = format("|T%d:16:16:0:0|t Cooldown Manager Utils%s", ICON, GetVersionText()),
+			["db"] = db.WHATSNEW,
+			["since"] = "2026-12-28",
+			["getSettings"] = function()
+				if not optionsWindow then CooldownManagerUtils:InitOptions() end
+				return optionsWindow
 			end
-
-			if method == "AddSlider" then widget.slider:HookScript("OnValueChanged", Refresh) end
-			table.insert(self.languageRefresh, Refresh)
-			return widget
-		end
+		})
 	end
-
-	function window.LanguageMenu(_, root)
-		root:CreateTitle(CooldownManagerUtils:Trans("LID_LANGUAGE"))
-		for _, info in ipairs(CooldownManagerUtils.LANGUAGES) do
-			local lang = info[2]
-			root:CreateRadio(format("%s (%s)", info[1], lang), function() return CooldownManagerUtils:GetLanguage() == lang end, function() CooldownManagerUtils:SetLanguage(lang) end)
-		end
-	end
-
-	if CooldownManagerUtils:CheckTemplates("WowStyle1DropdownTemplate") then
-		window.Language = CreateFrame("DropdownButton", "CooldownManagerUtilsOptions_Language", window.titleBar or window, "WowStyle1DropdownTemplate")
-		window.Language:SetScale(0.8)
-		window.Language:SetSize(130, 25)
-		window.Language:SetPoint("TOPLEFT", window.titleBar or window, "TOPLEFT", 10, -1.25)
-		window.Language:SetSelectionText(function() return CooldownManagerUtils:GetLanguageName() end)
-		window.Language:SetTooltip(function(tooltip) tooltip:SetText(CooldownManagerUtils:Trans("LID_LANGUAGE")) end)
-		window.Language:SetupMenu(window.LanguageMenu)
-	else
-		window.Language = CooldownManagerUtils:CreateButton("CooldownManagerUtilsOptions_Language", window.titleBar or window)
-		window.Language:SetSize(104, 20)
-		window.Language:SetPoint("TOPLEFT", window.titleBar or window, "TOPLEFT", 7, -2)
-		window.Language.Arrow = window.Language:CreateTexture(nil, "OVERLAY")
-		window.Language.Arrow:SetTexture("Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
-		window.Language.Arrow:SetSize(16, 16)
-		window.Language.Arrow:SetPoint("RIGHT", window.Language, "RIGHT", -2, 0)
-		window.Language:SetScript("OnClick", function(button)
-			if MenuUtil and MenuUtil.CreateContextMenu then
-				MenuUtil.CreateContextMenu(button, window.LanguageMenu)
-			else
-				local current = 1
-				for index, info in ipairs(CooldownManagerUtils.LANGUAGES) do
-					if info[2] == CooldownManagerUtils:GetLanguage() then current = index end
-				end
-
-				CooldownManagerUtils:SetLanguage(CooldownManagerUtils.LANGUAGES[current % #CooldownManagerUtils.LANGUAGES + 1][2])
-			end
-		end)
-
-		window.Language:SetScript("OnEnter", function(button)
-			GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-			GameTooltip:SetText(CooldownManagerUtils:Trans("LID_LANGUAGE"))
-			GameTooltip:Show()
-		end)
-
-		window.Language:SetScript("OnLeave", GameTooltip_Hide)
-	end
-
-	window.Language:SetText(CooldownManagerUtils:GetLanguageName())
-	CooldownManagerUtils:OnLanguage(function()
-		for _, refresh in ipairs(window.languageRefresh) do
-			refresh()
-		end
-
-		window.Language:SetText(CooldownManagerUtils:GetLanguageName())
-		if window.Language.GenerateMenu then window.Language:GenerateMenu() end
-		if window.search then
-			window.search.Hint:SetText(CooldownManagerUtils:Trans("LID_SEARCH"))
-			window:Filter(window.search:GetText())
-		end
-	end)
 end
 
 function CooldownManagerUtils:InitOptions()
 	if optionsWindow then return end
+	EnsureDesignAndWhatsNew()
 	local options = self:GetOptions()
+	local savedWidth = self:GV(options, "WINDOWWIDTH", DEFAULT_WIDTH)
+	if savedWidth < MIN_WIDTH then savedWidth = DEFAULT_WIDTH end
 	optionsWindow = self:CreateUIWindow({
 		["name"] = "CooldownManagerUtilsOptions",
 		["pTab"] = {"CENTER"},
-		["width"] = math.max(MIN_WIDTH, self:GV(options, "WINDOWWIDTH", DEFAULT_WIDTH)),
+		["width"] = savedWidth,
 		["height"] = self:GV(options, "WINDOWHEIGHT", DEFAULT_HEIGHT),
 		["minWidth"] = MIN_WIDTH,
-		["minHeight"] = 240,
+		["minHeight"] = 300,
+		["navigation"] = "pages",
+		["navWidth"] = 192,
+		["design"] = self:GetDesign(),
 		["onResize"] = function(width, height)
 			CooldownManagerUtils:SV(options, "WINDOWWIDTH", width)
 			CooldownManagerUtils:SV(options, "WINDOWHEIGHT", height)
@@ -209,44 +162,16 @@ function CooldownManagerUtils:InitOptions()
 		["title"] = format("|T%d:16:16:0:0|t Cooldown Manager Utils%s", ICON, GetVersionText())
 	})
 
-	AddLanguageSelector(optionsWindow)
 	optionsWindow:SuspendLayout()
 	optionsWindow:AddSearch()
-	optionsWindow:AddCategory({
-		["label"] = "LID_GENERAL",
-		["key"] = "GENERAL",
-		["search"] = "GENERAL"
-	})
-
-	optionsWindow.minimapCheckbox = optionsWindow:AddCheckbox({
-		["label"] = "LID_MMBTN",
-		["search"] = "MMBTN",
-		["added"] = "2026-09-30",
-		["value"] = self:GV(options, "MMBTN", self:GetWoWBuild() ~= "RETAIL"),
-		["func"] = function(value)
-			CooldownManagerUtils:SV(options, "MMBTN", value)
-			if value then
-				CooldownManagerUtils:ShowMMBtn("CooldownManagerUtils")
-			else
-				CooldownManagerUtils:HideMMBtn("CooldownManagerUtils")
-			end
-		end
-	})
-
-	if CooldownViewerSettings then
-		optionsWindow.cdmMinimapCheckbox = optionsWindow:AddCheckbox({
-			["label"] = "LID_MMBTNCDM",
-			["search"] = "MMBTNCDM",
-			["added"] = "2026-10-11",
-			["value"] = self:GV(self:GetCDMMinimapDB(), "MMBTNCDM", true),
-			["func"] = function(value) CooldownManagerUtils:SetCDMMinimapButtonShown(value) end
-		})
-	end
 
 	optionsWindow:AddCategory({
 		["label"] = "LID_BUFFREMINDERS_CATEGORY_EXPIRING",
 		["key"] = "EXPIRINGBUFFS",
-		["search"] = "EXPIRINGBUFFS"
+		["search"] = "EXPIRINGBUFFS",
+		["level"] = 1,
+		["navIcon"] = "Interface\\Icons\\Spell_Holy_BorrowedTime",
+		["navSection"] = "LID_NAV_ALERTS"
 	})
 
 	optionsWindow:AddSlider({
@@ -265,7 +190,10 @@ function CooldownManagerUtils:InitOptions()
 		optionsWindow:AddCategory({
 			["label"] = "LID_ABILITYREMINDERS",
 			["key"] = "PROCREMINDERS",
-			["search"] = "PROCREMINDERS OVERPOWER DODGE WARRIOR"
+			["search"] = "PROCREMINDERS OVERPOWER DODGE WARRIOR",
+			["level"] = 1,
+			["navIcon"] = "Interface\\Icons\\Ability_MeleeDamage",
+			["navSection"] = "LID_NAV_COMBAT"
 		})
 
 		optionsWindow:AddCheckbox({
@@ -285,7 +213,10 @@ function CooldownManagerUtils:InitOptions()
 	optionsWindow:AddCategory({
 		["label"] = "LID_TEXT",
 		["key"] = "TEXT",
-		["search"] = "TEXT"
+		["search"] = "TEXT",
+		["level"] = 1,
+		["navIcon"] = "Interface\\Icons\\INV_Scroll_03",
+		["navSection"] = "LID_NAV_APPEARANCE"
 	})
 
 	optionsWindow:AddSlider({
@@ -321,35 +252,110 @@ function CooldownManagerUtils:InitOptions()
 	optionsWindow:AddCategory({
 		["label"] = "LID_VISIBILITY",
 		["key"] = "VISIBILITY",
-		["search"] = "VISIBILITY"
+		["search"] = "VISIBILITY",
+		["level"] = 1,
+		["navIcon"] = "Interface\\Icons\\Ability_Stealth",
+		["navSection"] = "LID_NAV_DISPLAY"
 	})
 
-	local globalVisSpecs = {
-		{key = "combat", label = "LID_VISIBILITY_GLOBAL_COMBAT", search = "VISIBILITY COMBAT"},
-		{key = "outOfCombat", label = "LID_VISIBILITY_GLOBAL_OUT_OF_COMBAT", search = "VISIBILITY OUTOFCOMBAT"},
-		{key = "rested", label = "LID_VISIBILITY_GLOBAL_RESTED", search = "VISIBILITY RESTED CITIES"},
-		{key = "world", label = "LID_VISIBILITY_GLOBAL_WORLD", search = "VISIBILITY WORLD"},
-		{key = "dungeon", label = "LID_VISIBILITY_GLOBAL_DUNGEON", search = "VISIBILITY DUNGEON"},
-		{key = "raid", label = "LID_VISIBILITY_GLOBAL_RAID", search = "VISIBILITY RAID"},
-		{key = "bg", label = "LID_VISIBILITY_GLOBAL_BG", search = "VISIBILITY BG BATTLEGROUND"},
-		{key = "arena", label = "LID_VISIBILITY_GLOBAL_ARENA", search = "VISIBILITY ARENA"},
-		{key = "solo", label = "LID_VISIBILITY_GLOBAL_SOLO", search = "VISIBILITY SOLO"},
-		{key = "mounted", label = "LID_VISIBILITY_GLOBAL_MOUNTED", search = "VISIBILITY MOUNTED"},
-		{key = "stealthed", label = "LID_VISIBILITY_GLOBAL_STEALTHED", search = "VISIBILITY STEALTHED"}
+	local visibilityGroups = {
+		{
+			["key"] = "VISIBILITY_COMBAT",
+			["label"] = "LID_VISIBILITY_GROUP_COMBAT",
+			["specs"] = {
+				{key = "combat", label = "LID_VISIBILITY_GLOBAL_COMBAT", search = "VISIBILITY COMBAT"},
+				{key = "outOfCombat", label = "LID_VISIBILITY_GLOBAL_OUT_OF_COMBAT", search = "VISIBILITY OUTOFCOMBAT"}
+			}
+		},
+		{
+			["key"] = "VISIBILITY_ZONES",
+			["label"] = "LID_VISIBILITY_GROUP_ZONES",
+			["specs"] = {
+				{key = "rested", label = "LID_VISIBILITY_GLOBAL_RESTED", search = "VISIBILITY RESTED CITIES"},
+				{key = "world", label = "LID_VISIBILITY_GLOBAL_WORLD", search = "VISIBILITY WORLD"},
+				{key = "dungeon", label = "LID_VISIBILITY_GLOBAL_DUNGEON", search = "VISIBILITY DUNGEON"},
+				{key = "raid", label = "LID_VISIBILITY_GLOBAL_RAID", search = "VISIBILITY RAID"},
+				{key = "bg", label = "LID_VISIBILITY_GLOBAL_BG", search = "VISIBILITY BG BATTLEGROUND"},
+				{key = "arena", label = "LID_VISIBILITY_GLOBAL_ARENA", search = "VISIBILITY ARENA"}
+			}
+		},
+		{
+			["key"] = "VISIBILITY_STATE",
+			["label"] = "LID_VISIBILITY_GROUP_STATE",
+			["specs"] = {
+				{key = "solo", label = "LID_VISIBILITY_GLOBAL_SOLO", search = "VISIBILITY SOLO"},
+				{key = "mounted", label = "LID_VISIBILITY_GLOBAL_MOUNTED", search = "VISIBILITY MOUNTED"},
+				{key = "stealthed", label = "LID_VISIBILITY_GLOBAL_STEALTHED", search = "VISIBILITY STEALTHED"}
+			}
+		}
 	}
-	for _, spec in ipairs(globalVisSpecs) do
-		local condKey = spec.key
-		optionsWindow:AddCheckbox({
-			["label"] = spec.label,
-			["tooltip"] = "LID_VISIBILITY_GLOBAL_TOOLTIP",
-			["search"] = spec.search,
-			["added"] = "2026-12-17",
-			["value"] = self.GetGlobalVisibilityRule and self:GetGlobalVisibilityRule(condKey) == 0 or false,
-			["func"] = function(value)
-				if CooldownManagerUtils.SetGlobalVisibilityRule then
-					CooldownManagerUtils:SetGlobalVisibilityRule(condKey, value and 0 or nil)
+
+	for _, group in ipairs(visibilityGroups) do
+		optionsWindow:AddCategory({
+			["label"] = group.label,
+			["key"] = group.key,
+			["search"] = group.key,
+			["level"] = 2
+		})
+
+		for _, spec in ipairs(group.specs) do
+			local condKey = spec.key
+			optionsWindow:AddCheckbox({
+				["label"] = spec.label,
+				["tooltip"] = "LID_VISIBILITY_GLOBAL_TOOLTIP",
+				["search"] = spec.search,
+				["added"] = "2026-12-17",
+				["value"] = self.GetGlobalVisibilityRule and self:GetGlobalVisibilityRule(condKey) == 0 or false,
+				["func"] = function(value)
+					if CooldownManagerUtils.SetGlobalVisibilityRule then
+						CooldownManagerUtils:SetGlobalVisibilityRule(condKey, value and 0 or nil)
+					end
 				end
+			})
+		end
+	end
+
+	optionsWindow:AddCategory({
+		["label"] = "LID_GENERAL",
+		["key"] = "GENERAL",
+		["search"] = "GENERAL",
+		["level"] = 1,
+		["navIcon"] = "Interface\\Icons\\Trade_Engineering",
+		["navSection"] = "LID_NAV_ADDON"
+	})
+
+	optionsWindow:AddAddonGeneralSettings({
+		["getDB"] = GetGlobalDB,
+		["mmBtnName"] = "CooldownManagerUtils",
+		["mmBtnKey"] = "MMBTN",
+		["mmBtnAdded"] = "2026-09-30",
+		["getMMBtn"] = function()
+			return CooldownManagerUtils:GV(CooldownManagerUtils:GetOptions(), "MMBTN", CooldownManagerUtils:GetWoWBuild() ~= "RETAIL")
+		end,
+		["setMMBtn"] = function(value)
+			CooldownManagerUtils:SV(CooldownManagerUtils:GetOptions(), "MMBTN", value)
+			if value then
+				CooldownManagerUtils:ShowMMBtn("CooldownManagerUtils")
+			else
+				CooldownManagerUtils:HideMMBtn("CooldownManagerUtils")
 			end
+		end,
+		["compKey"] = "ADDONCOMPARTMENT",
+		["designAdded"] = "2026-12-28",
+		["compAdded"] = "2026-12-28",
+		["whatsNew"] = CooldownManagerUtils.WhatsNew,
+		["whatsNewAdded"] = "2026-12-28"
+	})
+
+	optionsWindow.minimapCheckbox = optionsWindow.mmBtnCheckbox
+
+	if CooldownViewerSettings then
+		optionsWindow.cdmMinimapCheckbox = optionsWindow:AddCheckbox({
+			["label"] = "LID_MMBTNCDM",
+			["search"] = "MMBTNCDM",
+			["added"] = "2026-10-11",
+			["value"] = self:GV(self:GetCDMMinimapDB(), "MMBTNCDM", true),
+			["func"] = function(value) CooldownManagerUtils:SetCDMMinimapButtonShown(value) end
 		})
 	end
 
@@ -367,23 +373,34 @@ function CooldownManagerUtils:ToggleCooldownManager()
 end
 
 function CooldownManagerUtils:InitMinimapButton()
+	EnsureDesignAndWhatsNew()
 	local options = self:GetOptions()
+	local globalDB = GetGlobalDB()
 	self:CreateMinimapButton({
 		["name"] = "CooldownManagerUtils",
 		["icon"] = ICON,
 		["dbtab"] = options,
+		["addoncompEnabled"] = self:GV(globalDB, "ADDONCOMPARTMENT", true),
 		["vTT"] = {{format("|T%d:16:16:0:0|t Cooldown Manager Utils", ICON), strtrim(GetVersionText())}, {self:Trans("LID_LEFTCLICK"), self:Trans("LID_OPENCOOLDOWNMANAGER")}, {self:Trans("LID_RIGHTCLICK"), self:Trans("LID_OPENSETTINGS")}, {self:Trans("LID_SHIFTRIGHTCLICK"), self:Trans("LID_HIDEMINIMAPBUTTON")}},
 		["funcL"] = function() CooldownManagerUtils:ToggleCooldownManager() end,
 		["funcR"] = function() CooldownManagerUtils:ToggleOptions() end,
 		["funcSR"] = function()
 			CooldownManagerUtils:SV(options, "MMBTN", false)
 			CooldownManagerUtils:HideMMBtn("CooldownManagerUtils")
-			if optionsWindow and optionsWindow.minimapCheckbox then optionsWindow.minimapCheckbox:SetChecked(false) end
+			if optionsWindow then optionsWindow:SyncMMBtn("CooldownManagerUtils", false) end
 		end,
 		["dbkey"] = "MMBTN"
 	})
 
 	self:InitCDMMinimapButton()
+	self:InitOptions()
+	if C_Timer and C_Timer.After then
+		C_Timer.After(2, function()
+			if not InCombatLockdown() and CooldownManagerUtils.WhatsNew then CooldownManagerUtils.WhatsNew:ShowIfNew() end
+		end)
+	elseif not InCombatLockdown() and CooldownManagerUtils.WhatsNew then
+		CooldownManagerUtils.WhatsNew:ShowIfNew()
+	end
 end
 
 function CooldownManagerUtils:GetCDMMinimapDB()
