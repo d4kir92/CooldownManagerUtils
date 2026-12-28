@@ -2150,6 +2150,10 @@ end
 function CooldownManagerUtils:GetDisplaySpellID(entry)
 	if not entry or type(entry.spellID) ~= "number" then return entry and entry.spellID end
 	if entry.displaySpellID then return entry.displaySpellID end
+	if entry.enchantProc then
+		entry.displaySpellID = entry.spellID
+		return entry.spellID
+	end
 	local spellName = entry.name or GetSpellNameSafe(entry.spellID)
 	local bestSpellID, bestRank, bestOrder = entry.spellID, -1, -1
 	local catalogRanks = spellName and self:GetClassSpellCatalog().ranks[spellName] or {}
@@ -2484,7 +2488,7 @@ function CooldownManagerUtils:SaveReminderLayout(categories)
 					order = order
 				}
 
-				if category.key ~= "hidden" and category.key ~= "enchantProc" then
+				if category.key ~= "hidden" and category.key ~= "enchantProc" and category.key ~= "itemProc" then
 					selected[entry.spellID] = true
 				else
 					selected[entry.spellID] = nil
@@ -2572,9 +2576,10 @@ function CooldownManagerUtils:MigrateReminderSelection(availableBuffsBySpellID)
 	local selected, layout = profile.selected, profile.layout
 	local staleSpellIDs = {}
 	for spellID in pairs(selected) do
-		local spellName = GetSpellNameSafe(spellID)
+		local isEnchantProc = self.GetEnchantProcBySpellID and self.GetEnchantProcBySpellID(spellID) ~= nil
+		local spellName = not isEnchantProc and GetSpellNameSafe(spellID) or nil
 		local entry = availableBuffsBySpellID[spellID] or (spellName and availableBuffsByName[spellName])
-		if entry and entry.spellID ~= spellID then table.insert(staleSpellIDs, {spellID, entry.spellID}) end
+		if entry and entry.spellID ~= spellID and not entry.enchantProc then table.insert(staleSpellIDs, {spellID, entry.spellID}) end
 	end
 
 	for _, pair in ipairs(staleSpellIDs) do
@@ -4971,8 +4976,8 @@ local function GetReadableAuraState(entry)
 		end
 	end
 
-	local aura = CooldownManagerUtils.FindEntryAuraByName("player", entry.name)
-	if not aura and (entry.activeBuff or entry.custom) then aura = CooldownManagerUtils.FindReadableAuraByName("player", entry.name, "HARMFUL") end
+	local aura = not entry.enchantProc and CooldownManagerUtils.FindEntryAuraByName("player", entry.name)
+	if not aura and not entry.enchantProc and (entry.activeBuff or entry.custom) then aura = CooldownManagerUtils.FindReadableAuraByName("player", entry.name, "HARMFUL") end
 	if aura then
 		TrackAuraExpiration(entry, aura)
 		return true, aura
@@ -6670,11 +6675,17 @@ function CooldownManagerUtils:BuildActiveEntries()
 	local icons = {}
 	local bars = {}
 	local seenNames = {}
+	local seenSpells = {}
 	local catalogRanks = self:GetClassSpellCatalog().ranks
 	for _, spellID in ipairs(self:GetActiveBuffList()) do
 		local spell = self.CreateActiveBuffSpell(spellID)
-		if spell and (not spell.enchantProc or self:IsEnchantProcOwned(spell.enchantProc)) and not seenNames[spell.name] then
-			seenNames[spell.name] = true
+		local duplicate = spell and (spell.enchantProc and seenSpells[spell.spellID] or not spell.enchantProc and seenNames[spell.name])
+		if spell and (not spell.enchantProc or self:IsEnchantProcOwned(spell.enchantProc)) and not duplicate then
+			if spell.enchantProc then
+				seenSpells[spell.spellID] = true
+			else
+				seenNames[spell.name] = true
+			end
 			spell.activeBuff = true
 			spell.candidates = {}
 			local seen = {}
@@ -6696,8 +6707,10 @@ function CooldownManagerUtils:BuildActiveEntries()
 					AddCandidate(spell.candidates, seen, auraSpellID)
 				end
 			end
-			for _, rankSpellID in ipairs(catalogRanks[spell.name] or {}) do
-				AddCandidate(spell.candidates, seen, rankSpellID)
+			if not spell.enchantProc then
+				for _, rankSpellID in ipairs(catalogRanks[spell.name] or {}) do
+					AddCandidate(spell.candidates, seen, rankSpellID)
+				end
 			end
 			table.insert(all, spell)
 			table.insert(spell.activeKind == "bar" and bars or icons, spell)
@@ -6743,8 +6756,9 @@ function CooldownManagerUtils:OnActiveBuffsChanged()
 end
 
 function CooldownManagerUtils:IsActiveBuffTracked(spellID, spellName)
+	local targetEnchantProc = self.GetEnchantProcBySpellID and self.GetEnchantProcBySpellID(spellID) ~= nil
 	for _, entry in ipairs(self:GetAllActiveEntries()) do
-		if entry.spellID == spellID or spellName and entry.name == spellName then return true end
+		if entry.spellID == spellID or not targetEnchantProc and not entry.enchantProc and spellName and entry.name == spellName then return true end
 	end
 	return false
 end
@@ -6767,7 +6781,8 @@ function CooldownManagerUtils:RemoveActiveBuff(entry)
 	if type(entry) ~= "table" then return end
 	local list = self:GetActiveBuffList()
 	for index = #list, 1, -1 do
-		if list[index] == entry.spellID or GetSpellNameSafe(list[index]) == entry.name then
+		local listedEnchantProc = self.GetEnchantProcBySpellID and self.GetEnchantProcBySpellID(list[index]) ~= nil
+		if list[index] == entry.spellID or not entry.enchantProc and not listedEnchantProc and GetSpellNameSafe(list[index]) == entry.name then
 			self:GetActiveBuffKinds()[list[index]] = nil
 			if CooldownManagerUtilsDB and type(CooldownManagerUtilsDB.activeBuffVisibility) == "table" then
 				CooldownManagerUtilsDB.activeBuffVisibility[list[index]] = nil
@@ -6822,10 +6837,15 @@ end
 function CooldownManagerUtils:FindActiveBuffSpells(query)
 	local results = {}
 	local seenNames = {}
+	local seenSpells = {}
 	local function Add(spellID, needle)
 		local spell = CooldownManagerUtils.CreateActiveBuffSpell(spellID)
-		if not spell or seenNames[spell.name] or needle and not spell.name:lower():find(needle, 1, true) then return end
-		seenNames[spell.name] = true
+		if not spell or (spell.enchantProc and seenSpells[spell.spellID] or not spell.enchantProc and seenNames[spell.name]) or needle and not spell.name:lower():find(needle, 1, true) then return end
+		if spell.enchantProc then
+			seenSpells[spell.spellID] = true
+		else
+			seenNames[spell.name] = true
+		end
 		table.insert(results, spell)
 	end
 
@@ -6913,7 +6933,7 @@ function CooldownManagerUtils.GetActiveBuffSpellFilter(onlyEntry, harmful, entri
 	for _, entry in ipairs(onlyEntry and {onlyEntry} or entriesOverride or CooldownManagerUtils:GetActiveBuffEntries()) do
 		local entryAllowed = editModeActive or not CooldownManagerUtils.EvaluateEntryVisibility or CooldownManagerUtils.EvaluateEntryVisibility(entry, activeMode)
 		if (entry.harmful == true) == harmful and entryAllowed then
-			names[entry.name] = true
+			if not entry.enchantProc then names[entry.name] = true end
 			includeSpellIDs[entry.spellID] = true
 			for _, candidateSpellID in ipairs(entry.candidates) do
 				includeSpellIDs[candidateSpellID] = true

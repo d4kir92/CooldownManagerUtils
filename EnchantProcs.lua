@@ -66,15 +66,30 @@ local ENCHANT_PROC_CATALOG = {
 		enchantSpellID = 1309765,
 		spellID = 1309761,
 		auraSpellIDs = {1309761}
+	},
+	{
+		itemIDs = {10626},
+		itemID = 10626,
+		spellID = 12686,
+		auraSpellIDs = {12686}
 	}
 }
 
 local ENCHANT_PROC_BY_ENCHANT_ID = {}
+local ITEM_PROC_BY_ITEM_ID = {}
 local ENCHANT_PROC_BY_SPELL_ID = {}
 
 for _, definition in ipairs(ENCHANT_PROC_CATALOG) do
-	for _, enchantID in ipairs(definition.enchantIDs) do
-		ENCHANT_PROC_BY_ENCHANT_ID[enchantID] = definition
+	if definition.enchantIDs then
+		for _, enchantID in ipairs(definition.enchantIDs) do
+			ENCHANT_PROC_BY_ENCHANT_ID[enchantID] = definition
+		end
+	end
+
+	if definition.itemIDs then
+		for _, itemID in ipairs(definition.itemIDs) do
+			ITEM_PROC_BY_ITEM_ID[itemID] = definition
+		end
 	end
 
 	ENCHANT_PROC_BY_SPELL_ID[definition.spellID] = definition
@@ -115,14 +130,25 @@ local function GetItemLinkEnchantID(link)
 	if enchantID and enchantID > 0 then return enchantID end
 end
 
+local function GetItemLinkItemID(link)
+	if type(link) ~= "string" then return end
+	local itemID = tonumber(link:match("item:(%d+)"))
+	if itemID and itemID > 0 then return itemID end
+end
+
 local function GetBankEnchantDB()
 	CooldownManagerUtilsDB = CooldownManagerUtilsDB or {}
 	if type(CooldownManagerUtilsDB.bankEnchantProcs) ~= "table" then CooldownManagerUtilsDB.bankEnchantProcs = {} end
 	return CooldownManagerUtilsDB.bankEnchantProcs
 end
 
-local function RecordOwned(states, enchantID, location)
-	local definition = enchantID and ENCHANT_PROC_BY_ENCHANT_ID[enchantID]
+local function GetBankItemDB()
+	CooldownManagerUtilsDB = CooldownManagerUtilsDB or {}
+	if type(CooldownManagerUtilsDB.bankItemProcs) ~= "table" then CooldownManagerUtilsDB.bankItemProcs = {} end
+	return CooldownManagerUtilsDB.bankItemProcs
+end
+
+local function RecordOwnedDefinition(states, definition, location)
 	if not definition then return end
 	local state = states[definition.spellID]
 	if not state then
@@ -133,23 +159,49 @@ local function RecordOwned(states, enchantID, location)
 	state[location] = true
 end
 
+local function RecordOwned(states, enchantID, location)
+	RecordOwnedDefinition(states, enchantID and ENCHANT_PROC_BY_ENCHANT_ID[enchantID], location)
+end
+
+local function RecordOwnedItem(states, itemID, location)
+	local definition = itemID and ITEM_PROC_BY_ITEM_ID[itemID]
+	if not definition then return end
+	RecordOwnedDefinition(states, definition, location)
+	if definition.itemID and C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+		local ok, name
+		if type(C_Item.GetItemNameByID) == "function" then ok, name = pcall(C_Item.GetItemNameByID, definition.itemID) end
+		if not ok or type(name) ~= "string" or name == "" then pcall(C_Item.RequestLoadItemDataByID, definition.itemID) end
+	end
+end
+
 local function ScanContainer(bag, callback)
 	local numSlots = GetContainerSlotCount(bag)
 	if numSlots <= 0 then return end
 	for slot = 1, numSlots do
-		local enchantID = GetItemLinkEnchantID(GetContainerSlotLink(bag, slot))
-		if enchantID and ENCHANT_PROC_BY_ENCHANT_ID[enchantID] then callback(enchantID) end
+		local link = GetContainerSlotLink(bag, slot)
+		local enchantID = GetItemLinkEnchantID(link)
+		if enchantID and ENCHANT_PROC_BY_ENCHANT_ID[enchantID] then callback("enchant", enchantID) end
+		local itemID = GetItemLinkItemID(link)
+		if itemID and ITEM_PROC_BY_ITEM_ID[itemID] then callback("item", itemID) end
 	end
 end
 
 local function ScanBankContainers()
-	local bankDB = GetBankEnchantDB()
-	wipe(bankDB)
+	local bankEnchantDB = GetBankEnchantDB()
+	local bankItemDB = GetBankItemDB()
+	wipe(bankEnchantDB)
+	wipe(bankItemDB)
 	local scanned = {}
 	local function ScanBankBag(bag)
 		if type(bag) ~= "number" or scanned[bag] then return end
 		scanned[bag] = true
-		ScanContainer(bag, function(enchantID) bankDB[enchantID] = true end)
+		ScanContainer(bag, function(kind, id)
+			if kind == "item" then
+				bankItemDB[id] = true
+			else
+				bankEnchantDB[id] = true
+			end
+		end)
 	end
 
 	local mainBank = Enum and Enum.BagIndex and Enum.BagIndex.Bank or BANK_CONTAINER or -1
@@ -194,7 +246,10 @@ local function RefreshOwnedStates()
 		local lastSlot = INVSLOT_LAST_EQUIPPED or 19
 		for slot = firstSlot, lastSlot do
 			local ok, link = pcall(GetInventoryItemLink, "player", slot)
-			if ok then RecordOwned(ownedStates, GetItemLinkEnchantID(link), "equipped") end
+			if ok then
+				RecordOwned(ownedStates, GetItemLinkEnchantID(link), "equipped")
+				RecordOwnedItem(ownedStates, GetItemLinkItemID(link), "equipped")
+			end
 		end
 	end
 
@@ -209,11 +264,21 @@ local function RefreshOwnedStates()
 
 	local maxBag = NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4
 	for bag = 0, maxBag do
-		ScanContainer(bag, function(enchantID) RecordOwned(ownedStates, enchantID, "bags") end)
+		ScanContainer(bag, function(kind, id)
+			if kind == "item" then
+				RecordOwnedItem(ownedStates, id, "bags")
+			else
+				RecordOwned(ownedStates, id, "bags")
+			end
+		end)
 	end
 
 	for enchantID in pairs(GetBankEnchantDB()) do
 		RecordOwned(ownedStates, enchantID, "bank")
+	end
+
+	for itemID in pairs(GetBankItemDB()) do
+		RecordOwnedItem(ownedStates, itemID, "bank")
 	end
 
 	local signature = BuildOwnedSignature(ownedStates)
@@ -260,7 +325,20 @@ function CooldownManagerUtils:GetEnchantProcLocationText(definitionOrSpellID)
 end
 
 function CooldownManagerUtils:GetEnchantProcSourceName(definition)
-	if type(definition) ~= "table" or not definition.enchantSpellID then return end
+	if type(definition) ~= "table" then return end
+	if definition.itemID then
+		if C_Item and type(C_Item.GetItemNameByID) == "function" then
+			local ok, name = pcall(C_Item.GetItemNameByID, definition.itemID)
+			if ok and type(name) == "string" and name ~= "" then return name end
+		end
+		if type(GetItemInfo) == "function" then
+			local ok, name = pcall(GetItemInfo, definition.itemID)
+			if ok and type(name) == "string" and name ~= "" then return name end
+		end
+		if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then pcall(C_Item.RequestLoadItemDataByID, definition.itemID) end
+		return
+	end
+	if not definition.enchantSpellID then return end
 	if C_Spell and type(C_Spell.GetSpellName) == "function" then
 		local ok, name = pcall(C_Spell.GetSpellName, definition.enchantSpellID)
 		if ok and type(name) == "string" and name ~= "" then return name end
@@ -300,7 +378,7 @@ function CooldownManagerUtils.AddOwnedEnchantProcEntries(availableBuffs, availab
 				spellID = spell.spellID,
 				name = spell.name,
 				iconID = spell.iconID,
-				defaultCategory = "enchantProc",
+				defaultCategory = spell.enchantProc and spell.enchantProc.itemID and "itemProc" or "enchantProc",
 				reactiveAbility = true,
 				enchantProc = spell.enchantProc,
 				isLearned = true,

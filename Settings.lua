@@ -20,6 +20,7 @@ local CATEGORY_DEFINITIONS = {
 	{key = "trackedBuff", localeKey = "LID_BUFFREMINDERS_CATEGORY_BUFFS", abilityLocaleKey = "LID_ABILITYREMINDERS_CATEGORY_ABILITIES"},
 	{key = "hidden", titleGlobal = "COOLDOWN_VIEWER_SETTINGS_CATEGORY_NOT_IN_BAR", localeKey = "LID_BUFFREMINDERS_CATEGORY_HIDDEN", abilityLocaleKey = "LID_ABILITYREMINDERS_CATEGORY_HIDDEN"},
 	{key = "enchantProc", localeKey = "LID_ACTIVEBUFFS_CATEGORY_ENCHANT_PROCS", abilityLocaleKey = "LID_ACTIVEBUFFS_CATEGORY_ENCHANT_PROCS", enchantOnly = true},
+	{key = "itemProc", localeKey = "LID_PROCS_CATEGORY_ITEM_PROCS", abilityLocaleKey = "LID_PROCS_CATEGORY_ITEM_PROCS", itemProcOnly = true},
 	{key = "notLearned", localeKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", abilityLocaleKey = "LID_REMINDERS_CATEGORY_NOT_LEARNED", readOnly = true},
 	{key = "activeBuff", localeKey = "LID_ACTIVEBUFFS_CATEGORY_TRACKED", activeOnly = true},
 	{key = "activeDebuff", localeKey = "LID_ACTIVEDEBUFFS_CATEGORY_TRACKED", activeOnly = true},
@@ -48,21 +49,34 @@ local dropEntry
 local dragPreview
 local addBuffWindow
 
+local function IsItemProcEntry(entry)
+	return entry ~= nil and entry.enchantProc ~= nil and entry.enchantProc.itemID ~= nil
+end
+
+local function IsEnchantOnlyProcEntry(entry)
+	return entry ~= nil and entry.enchantProc ~= nil and entry.enchantProc.itemID == nil
+end
+
+local function IsProcPoolCategory(key)
+	return key == "enchantProc" or key == "itemProc"
+end
+
 local function IsCategoryVisible(definition)
 	if customMode == "active" then return definition.activeOnly == true end
 	if definition.activeOnly then return false end
 	if customMode == "ability" then
 		if definition.buffOnly then return false end
-		if definition.enchantOnly then return CooldownManagerUtils:IsForever() end
+		if definition.enchantOnly or definition.itemProcOnly then return CooldownManagerUtils:IsForever() end
 		if definition.key == "hidden" or definition.key == "notLearned" then return CooldownManagerUtils.HasClassReactiveAbilities and CooldownManagerUtils:HasClassReactiveAbilities() == true end
 		return true
 	end
-	return not definition.enchantOnly
+	return not definition.enchantOnly and not definition.itemProcOnly
 end
 
 local function CanDropInCategory(definition, entry)
 	if not definition or definition.readOnly then return false end
-	if definition.enchantOnly then return entry ~= nil and entry.enchantProc ~= nil end
+	if definition.enchantOnly then return IsEnchantOnlyProcEntry(entry) end
+	if definition.itemProcOnly then return IsItemProcEntry(entry) end
 	return true
 end
 
@@ -241,12 +255,13 @@ end
 
 local function AddEnchantProcTooltip(tooltip, entry)
 	if not entry or not entry.enchantProc then return end
+	local sourceKey = entry.enchantProc.itemID and "LID_ITEMPROC_SOURCE" or "LID_ENCHANTPROC_SOURCE"
 	local sourceName = CooldownManagerUtils.GetEnchantProcSourceName and CooldownManagerUtils:GetEnchantProcSourceName(entry.enchantProc)
 	local locationText = CooldownManagerUtils.GetEnchantProcLocationText and CooldownManagerUtils:GetEnchantProcLocationText(entry.enchantProc)
 	if sourceName and locationText and locationText ~= "" then
-		tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_ENCHANTPROC_SOURCE"), sourceName) .. " (" .. locationText .. ")", 0.25, 0.85, 0.75, true)
+		tooltip:AddLine(format(CooldownManagerUtils:Trans(sourceKey), sourceName) .. " (" .. locationText .. ")", 0.25, 0.85, 0.75, true)
 	elseif sourceName then
-		tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_ENCHANTPROC_SOURCE"), sourceName), 0.25, 0.85, 0.75, true)
+		tooltip:AddLine(format(CooldownManagerUtils:Trans(sourceKey), sourceName), 0.25, 0.85, 0.75, true)
 	elseif locationText and locationText ~= "" then
 		tooltip:AddLine(locationText, 0.25, 0.85, 0.75, true)
 	end
@@ -276,7 +291,7 @@ local function ConfigureVisibilityBadgeTexture(texture)
 end
 
 local function OpenEntryVisibilityMenu(button)
-	if not button or not button.entry or not button.category or button.category.readOnly or button.category.key == "enchantProc" then return end
+	if not button or not button.entry or not button.category or button.category.readOnly or IsProcPoolCategory(button.category.key) then return end
 	if not MenuUtil or not MenuUtil.CreateContextMenu or not CooldownManagerUtils.BuildVisibilityMenu then
 		if button.entry.activeBuff then
 			ShowRemoveActiveBuffDialog(button.entry)
@@ -316,7 +331,7 @@ local function OpenEntryVisibilityMenu(button)
 end
 
 local function OpenCategoryVisibilityMenu(header, definition)
-	if not definition or definition.readOnly or definition.key == "enchantProc" then return end
+	if not definition or definition.readOnly or IsProcPoolCategory(definition.key) then return end
 	if not MenuUtil or not MenuUtil.CreateContextMenu or not CooldownManagerUtils.BuildVisibilityMenu then return end
 	local barType = GetBarTypeForCategory(definition)
 	local model = categoryByKey[definition.key]
@@ -372,11 +387,14 @@ local function AddItemTooltipHint(tooltip, button)
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
 	elseif button.category and button.category.key == "enchantProc" then
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ENCHANTPROCS_TOOLTIP"), 0.5, 0.8, 1, true)
+	elseif button.category and button.category.key == "itemProc" then
+		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ITEMPROCS_TOOLTIP"), 0.5, 0.8, 1, true)
 	elseif button.category.readOnly then
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_REMINDERS_NOT_LEARNED_TOOLTIP"), 0.6, 0.6, 0.6, true)
 	else
 		tooltip:AddLine(CooldownManagerUtils:Trans(customMode == "ability" and "LID_ABILITYREMINDERS_TOOLTIP" or "LID_BUFFREMINDERS_TOOLTIP"), 0.8, 0.8, 0.8, true)
-		tooltip:AddLine(CooldownManagerUtils:Trans(button.entry and button.entry.enchantProc and "LID_ENCHANTPROCS_DRAG" or "LID_BUFFREMINDERS_DRAG"), 0.5, 0.8, 1, true)
+		local dragKey = IsItemProcEntry(button.entry) and "LID_ITEMPROCS_DRAG" or button.entry and button.entry.enchantProc and "LID_ENCHANTPROCS_DRAG" or "LID_BUFFREMINDERS_DRAG"
+		tooltip:AddLine(CooldownManagerUtils:Trans(dragKey), 0.5, 0.8, 1, true)
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_VISIBILITY_ICON_HINT"), 0.5, 0.8, 1, true)
 	end
 end
@@ -430,7 +448,7 @@ local function CreateItemButton(parent, index)
 		GameTooltip:AddLine("ID: " .. tostring(displaySpellID), 0.5, 0.5, 0.5)
 		AddEnchantProcTooltip(GameTooltip, self.entry)
 		if CooldownManagerUtils.AddReactiveProcTooltip then CooldownManagerUtils.AddReactiveProcTooltip(GameTooltip, displaySpellID) end
-		if not self.category.readOnly and self.category.key ~= "enchantProc" and CooldownManagerUtils.FormatVisibilitySummary then
+		if not self.category.readOnly and not IsProcPoolCategory(self.category.key) and CooldownManagerUtils.FormatVisibilitySummary then
 			local rules = CooldownManagerUtils:GetEntryVisibilityRules(self.entry.spellID, customMode == "active")
 			local summary = CooldownManagerUtils.FormatVisibilitySummary(rules, false)
 			if summary then
@@ -476,7 +494,7 @@ local function CreateCategoryFrame(parent, definition, index)
 		elseif draggedButton then
 			dropCategory = nil
 			dropEntry = nil
-		elseif not definition.readOnly and definition.key ~= "enchantProc" then
+		elseif not definition.readOnly and not IsProcPoolCategory(definition.key) then
 			local barType = GetBarTypeForCategory(definition)
 			local model = categoryByKey[definition.key]
 			if barType or (model and #model.entries > 0) then
@@ -558,7 +576,8 @@ local function BuildCategoryModels()
 			if entry.isLearned == false then
 				categoryKey = "notLearned"
 			elseif entry.enchantProc then
-				categoryKey = (layout and layout.category == "trackedBuff" or not layout and CooldownManagerUtils:IsReminderSelected(entry.spellID)) and "trackedBuff" or "enchantProc"
+				local poolKey = entry.enchantProc.itemID and "itemProc" or "enchantProc"
+				categoryKey = (layout and layout.category == "trackedBuff" or not layout and CooldownManagerUtils:IsReminderSelected(entry.spellID)) and "trackedBuff" or poolKey
 			else
 				categoryKey = layout and layout.category or "hidden"
 				if not IsValidCategory(categoryKey) then categoryKey = "hidden" end
@@ -568,7 +587,7 @@ local function BuildCategoryModels()
 	end
 	for _, model in ipairs(models) do
 		table.sort(model.entries, function(left, right)
-			if model.readOnly or model.key == "enchantProc" then return left.name < right.name end
+			if model.readOnly or IsProcPoolCategory(model.key) then return left.name < right.name end
 			local leftLayout = CooldownManagerUtils:GetReminderLayout(left.spellID)
 			local rightLayout = CooldownManagerUtils:GetReminderLayout(right.spellID)
 			local leftOrder = leftLayout and leftLayout.order or math.huge
@@ -637,7 +656,7 @@ function CooldownManagerUtils:RefreshReminderSettings()
 				button.Icon:SetDesaturated(entry.isLearned == false)
 				button:SetAlpha(entry.isLearned == false and 0.45 or 1)
 				button.Alert:SetShown(entry.custom == true and not isActiveMode)
-				local ruleKind = not model.readOnly and definition.key ~= "enchantProc" and CooldownManagerUtils.GetVisibilityRuleKind and CooldownManagerUtils.GetVisibilityRuleKind(CooldownManagerUtils:GetEntryVisibilityRules(entry.spellID, isActiveMode)) or nil
+				local ruleKind = not model.readOnly and not IsProcPoolCategory(definition.key) and CooldownManagerUtils.GetVisibilityRuleKind and CooldownManagerUtils.GetVisibilityRuleKind(CooldownManagerUtils:GetEntryVisibilityRules(entry.spellID, isActiveMode)) or nil
 				if button.VisBadgeBg and button.VisBadge then
 					button.VisBadgeBg:SetShown(ruleKind ~= nil)
 					button.VisBadge:SetShown(ruleKind ~= nil)
