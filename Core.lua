@@ -283,13 +283,15 @@ local WEAPON_ENCHANT_FAMILIES = {
 			spells = {758, 17945, 17947, 17949},
 			enchants = {1803, 1823, 1824, 1825},
 			iconItems = {13701, 13700, 13699, 1254},
-			item = true
+			item = true,
+			labelKey = "LID_WEAPON_FIRESTONE"
 		},
 		{
 			spells = {1237152, 1237156, 1237159},
 			enchants = {8059, 8060, 8061},
 			iconItems = {13603, 13602, 5522},
-			item = true
+			item = true,
+			labelKey = "LID_WEAPON_SPELLSTONE"
 		}
 	},
 	ROGUE = {
@@ -329,25 +331,29 @@ local WEAPON_ENCHANT_FAMILIES = {
 			spells = {2828, 2829, 2830, 9900, 16138, 22756, 28891, 29452, 29453},
 			iconItems = {23529, 23528, 12404, 7964, 2871, 2863, 2862},
 			item = true,
-			weaponItem = true
+			weaponItem = true,
+			labelKey = "LID_WEAPON_SHARPENING_STONE"
 		},
 		{
 			spells = {3112, 3113, 3114, 9903, 16622, 34339, 34340},
 			iconItems = {28421, 28420, 12643, 7965, 3241, 3240, 3239},
 			item = true,
-			weaponItem = true
+			weaponItem = true,
+			labelKey = "LID_WEAPON_WEIGHTSTONE"
 		},
 		{
 			spells = {25117, 25119, 25121, 25122, 28898, 28019},
 			iconItems = {22522, 23123, 20749, 20750, 20746, 20744},
 			item = true,
-			weaponItem = true
+			weaponItem = true,
+			labelKey = "LID_WEAPON_WIZARD_OIL"
 		},
 		{
 			spells = {25118, 25120, 25123, 28013},
 			iconItems = {22521, 20748, 20747, 20745},
 			item = true,
-			weaponItem = true
+			weaponItem = true,
+			labelKey = "LID_WEAPON_MANA_OIL"
 		}
 	},
 	merged = {}
@@ -1426,7 +1432,8 @@ local function AddPaladinBlessingMappings(knownAuraSpells, knownAuraSources, unl
 			candidates = {},
 			seen = {},
 			groupBuff = true,
-			paladinBlessing = true
+			paladinBlessing = true,
+			allVersions = #family.spells > 1
 		}
 
 		for _, spellID in ipairs(family.spells) do
@@ -1445,7 +1452,8 @@ local function AddPaladinSealMappings(knownAuraSpells, knownAuraSources, unlearn
 		local mapping = {
 			candidates = {},
 			seen = {},
-			paladinSeal = true
+			paladinSeal = true,
+			allVersions = #family.spells > 1
 		}
 
 		for _, spellID in ipairs(family.spells) do
@@ -1460,7 +1468,8 @@ local function AddPaladinSealMappings(knownAuraSpells, knownAuraSources, unlearn
 		local mapping = {
 			candidates = {},
 			seen = {},
-			paladinAura = true
+			paladinAura = true,
+			allVersions = #family.spells > 1
 		}
 
 		for _, spellID in ipairs(family.spells) do
@@ -1479,7 +1488,8 @@ local function AddHunterAspectMappings(knownAuraSpells, knownAuraSources, unlear
 		local mapping = {
 			candidates = {},
 			seen = {},
-			hunterAspect = true
+			hunterAspect = true,
+			allVersions = #family.spells > 1
 		}
 
 		for _, spellID in ipairs(family.spells) do
@@ -1823,10 +1833,19 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 	if spellName and not targetDebuff then AddCandidate(candidates, seenCandidates, GetLearnedAuras().names[spellName]) end
 	local weaponEnchant = family ~= nil or IsWeaponEnchantSpell(sourceSpellID) or IsWeaponEnchantSpell(baseSpellID)
 	local minimapTracking = MINIMAP_TRACKING_SPELLS[sourceSpellID] == true or MINIMAP_TRACKING_SPELLS[baseSpellID] == true
+	local labelKey = family and family.labelKey or nil
+	local unifiedTooltip = family ~= nil and (family.labelKey ~= nil or family.item == true and #family.spells > 1)
+	local catalogRanks = not reactiveFamily and spellName and CooldownManagerUtils:GetClassSpellCatalog().ranks[spellName] or nil
+	local allVersions = family ~= nil and #family.spells > 1 or totemFamily ~= nil and #totemFamily.spells > 1 or auraMapping ~= nil and auraMapping.allVersions == true or type(catalogRanks) == "table" and #catalogRanks > 1
 	local existing = availableBuffsBySpellID[spellID] or (not (reactiveFamily and reactiveFamily.auraProc) and spellName and availableBuffsByName[spellName])
 	if existing then
 		availableBuffsBySpellID[spellID] = existing
 		availableBuffsBySpellID[sourceSpellID] = existing
+		if family then
+			for _, familySpellID in ipairs(family.spells) do
+				availableBuffsBySpellID[familySpellID] = existing
+			end
+		end
 		if totemFamily then
 			for _, familySpellID in ipairs(totemFamily.spells) do
 				availableBuffsBySpellID[familySpellID] = existing
@@ -1848,6 +1867,9 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 		existing.shamanTotem = existing.shamanTotem or totemFamily
 		existing.custom = existing.custom and custom
 		existing.targetDebuff = existing.targetDebuff or targetDebuff
+		existing.labelKey = existing.labelKey or labelKey
+		existing.unifiedTooltip = existing.unifiedTooltip or unifiedTooltip
+		existing.allVersions = existing.allVersions or allVersions
 		existing.isLearned = existing.isLearned or isLearned
 		local existingCandidates = {}
 		for _, candidateSpellID in ipairs(existing.candidates) do
@@ -1878,6 +1900,9 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 		auraProc = reactiveFamily ~= nil and reactiveFamily.auraProc == true,
 		shamanTotem = totemFamily,
 		targetDebuff = targetDebuff,
+		labelKey = labelKey,
+		unifiedTooltip = unifiedTooltip,
+		allVersions = allVersions,
 		custom = custom,
 		isLearned = isLearned,
 		candidates = candidates
@@ -1885,6 +1910,11 @@ local function AddAvailableSpell(spellID, baseSpellID, knownAuraSpells, availabl
 
 	availableBuffsBySpellID[spellID] = entry
 	availableBuffsBySpellID[sourceSpellID] = entry
+	if family then
+		for _, familySpellID in ipairs(family.spells) do
+			availableBuffsBySpellID[familySpellID] = entry
+		end
+	end
 	if totemFamily then
 		for _, familySpellID in ipairs(totemFamily.spells) do
 			availableBuffsBySpellID[familySpellID] = entry
@@ -2165,6 +2195,14 @@ function CooldownManagerUtils:GetDisplaySpellID(entry)
 		entry.displaySpellID = entry.spellID
 		return entry.spellID
 	end
+	if entry.healthstone then
+		local bestHealthstone = entry.spellID
+		for _, createSpellID in ipairs(self.CREATE_HEALTHSTONE_SPELLS) do
+			if self.IsSpellRankKnown(createSpellID) then bestHealthstone = createSpellID end
+		end
+		entry.displaySpellID = bestHealthstone
+		return bestHealthstone
+	end
 	local spellName = entry.name or GetSpellNameSafe(entry.spellID)
 	local bestSpellID, bestRank, bestOrder = entry.spellID, -1, -1
 	local catalogRanks = spellName and self:GetClassSpellCatalog().ranks[spellName] or {}
@@ -2245,8 +2283,46 @@ function CooldownManagerUtils:FindClassSpells(query)
 	return results
 end
 
+function CooldownManagerUtils:GetEntryDisplayName(entry)
+	if not entry then return "" end
+	if entry.labelKey then return self:Trans(entry.labelKey) end
+	return entry.name or ""
+end
+
+function CooldownManagerUtils:EntryMatchesFilter(entry, filter)
+	if not entry then return false end
+	if not filter or filter == "" then return true end
+	local displayName = self:GetEntryDisplayName(entry)
+	if displayName ~= "" and displayName:lower():find(filter, 1, true) then return true end
+	if entry.name and entry.name:lower():find(filter, 1, true) then return true end
+	if tostring(entry.spellID) == filter then return true end
+	for _, candidateSpellID in ipairs(entry.candidates or {}) do
+		if tostring(candidateSpellID) == filter then return true end
+		local candidateName = GetSpellNameSafe(candidateSpellID)
+		if candidateName and candidateName:lower():find(filter, 1, true) then return true end
+	end
+	return false
+end
+
+function CooldownManagerUtils:SetEntryTooltip(tooltip, entry, displaySpellID, showSpellID)
+	if not tooltip then return end
+	if entry and entry.unifiedTooltip then
+		tooltip:SetText(self:GetEntryDisplayName(entry), 1, 1, 1)
+		tooltip:AddLine(self:Trans("LID_BUFFREMINDER_ALL_VERSIONS"), 1, 0.82, 0, true)
+	else
+		if displaySpellID then tooltip:SetSpellByID(displaySpellID) end
+		if tooltip:NumLines() == 0 and entry then tooltip:SetText(self:GetEntryDisplayName(entry)) end
+		if entry and entry.allVersions then tooltip:AddLine(self:Trans("LID_BUFFREMINDER_ALL_VERSIONS"), 0.25, 0.85, 0.75, true) end
+	end
+	if showSpellID and displaySpellID then tooltip:AddLine("ID: " .. tostring(displaySpellID), 0.5, 0.5, 0.5) end
+end
+
+function CooldownManagerUtils:GetBuffEntry(spellID, spellName)
+	return self.availableBuffsBySpellID and self.availableBuffsBySpellID[spellID] or spellName and availableBuffsByName[spellName] or nil
+end
+
 function CooldownManagerUtils:GetBuffSpellListing(spellID, spellName)
-	local entry = self.availableBuffsBySpellID and self.availableBuffsBySpellID[spellID] or spellName and availableBuffsByName[spellName]
+	local entry = self:GetBuffEntry(spellID, spellName)
 	if entry and entry.custom then return "custom" end
 	if entry then return "listed" end
 	if self:GetCustomBuffs()[spellID] then return "custom" end
@@ -2309,7 +2385,10 @@ function CooldownManagerUtils.AddSoulstoneEntry(knownAuraSpells, availableBuffs,
 
 	AddAvailableSpell(spellID, spellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID, learned)
 	local entry = availableBuffsBySpellID[spellID]
-	if entry then entry.soulstone = true end
+	if entry then
+		entry.soulstone = true
+		entry.allVersions = true
+	end
 end
 
 CooldownManagerUtils.HEALTHSTONE_SPELL_ID = 6201
@@ -2359,6 +2438,9 @@ function CooldownManagerUtils.AddHealthstoneEntry(knownAuraSpells, availableBuff
 	local entry = availableBuffsBySpellID[spellID]
 	if entry then
 		entry.healthstone = true
+		entry.labelKey = "LID_HEALTHSTONE"
+		entry.unifiedTooltip = true
+		entry.allVersions = true
 		for _, createSpellID in ipairs(CooldownManagerUtils.CREATE_HEALTHSTONE_SPELLS) do
 			availableBuffsBySpellID[createSpellID] = entry
 		end
@@ -2742,6 +2824,11 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	local wellFedSpellID = GetReminderSpellInfo(19705) and 19705 or 1284617
 	knownAuraSpells[wellFedSpellID] = {candidates = {wellFedSpellID}}
 	AddAvailableSpell(wellFedSpellID, wellFedSpellID, knownAuraSpells, availableBuffs, availableBuffsBySpellID)
+	local wellFedEntry = availableBuffsBySpellID[wellFedSpellID]
+	if wellFedEntry then
+		wellFedEntry.unifiedTooltip = true
+		wellFedEntry.allVersions = true
+	end
 	local campfireSpellID = 1283391 -- Campfire Nearby
 	if GetReminderSpellInfo(campfireSpellID) then
 		knownAuraSpells[campfireSpellID] = knownAuraSpells[campfireSpellID] or {candidates = {campfireSpellID}}
@@ -2767,7 +2854,7 @@ function CooldownManagerUtils:RefreshAvailableBuffs()
 	CooldownManagerUtils.AddRetailProcAbilities(availableBuffs, availableBuffsBySpellID)
 	if CooldownManagerUtils.AddOwnedEnchantProcEntries then CooldownManagerUtils.AddOwnedEnchantProcEntries(availableBuffs, availableBuffsBySpellID) end
 	CooldownManagerUtils.AddCustomBuffSpells(knownAuraSpells, availableBuffs, availableBuffsBySpellID)
-	table.sort(availableBuffs, function(left, right) return left.name < right.name end)
+	table.sort(availableBuffs, function(left, right) return CooldownManagerUtils:GetEntryDisplayName(left) < CooldownManagerUtils:GetEntryDisplayName(right) end)
 	self:MigrateReminderSelection(availableBuffsBySpellID)
 	self.availableBuffs = availableBuffs
 	self.availableBuffsBySpellID = availableBuffsBySpellID
@@ -3993,7 +4080,7 @@ local function CreateReminderIcon(parent, index)
 	icon:SetScript("OnEnter", function(self)
 		if not self.spellID or parent.showTooltips == false then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetSpellByID(self.spellID)
+		CooldownManagerUtils:SetEntryTooltip(GameTooltip, self.entry, self.spellID, false)
 		if parent.reminderType == "ability" then CooldownManagerUtils.AddReactiveProcTooltip(GameTooltip, self.spellID) end
 		GameTooltip:Show()
 	end)
@@ -6335,6 +6422,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			if CooldownManagerUtils.UpdateAbilityEnchantSlot(frame, icon, entry, geometry, visibleEntries[entry], entryAlphas[entry] or 1, enchantAuras[entry]) then hasVisibleIcons = true end
 		elseif not visibleEntries[entry] then
 			if icon.auraContainer then pcall(icon.auraContainer.Hide, icon.auraContainer) end
+			icon.entry = nil
 			icon.desatCheckPower = nil
 			CooldownManagerUtils.UpdateIconGlow(icon, false)
 			icon:Hide()
@@ -6384,6 +6472,7 @@ function CooldownManagerUtils:UpdateReminderBarType(reminderType)
 			icon.Texture:SetAlpha(textureAlpha)
 			icon:SetMouseClickEnabled(false)
 			icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
+			icon.entry = entry
 			icon.spellID = displaySpellID
 			local groupState = groupBuffCache[entry.spellID]
 			local ammoCount = entry.ammo and entry.ammoCount
@@ -6444,6 +6533,7 @@ function CooldownManagerUtils.UpdateAbilityEnchantSlot(frame, icon, entry, geome
 		icon.Texture:SetAlpha(1)
 		icon:SetMouseClickEnabled(false)
 		icon:SetMouseMotionEnabled(frame.showTooltips ~= false)
+		icon.entry = entry
 		icon.spellID = entry.spellID
 		icon.GroupCount:SetText("")
 		icon.GroupCount:Hide()
@@ -6556,7 +6646,7 @@ function CooldownManagerUtils.CompareReminderEntries(left, right)
 	local leftOrder = leftLayout and leftLayout.order or math.huge
 	local rightOrder = rightLayout and rightLayout.order or math.huge
 	if leftOrder ~= rightOrder then return leftOrder < rightOrder end
-	return left.name < right.name
+	return CooldownManagerUtils:GetEntryDisplayName(left) < CooldownManagerUtils:GetEntryDisplayName(right)
 end
 
 function CooldownManagerUtils.GetReminderBarGeometry(frame)

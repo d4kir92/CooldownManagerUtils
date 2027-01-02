@@ -304,7 +304,7 @@ local function OpenEntryVisibilityMenu(button)
 	local entry = button.entry
 	local isActive = customMode == "active"
 	local spellID = entry.spellID
-	local title = format("|T%s:14:14:0:0:64:64:4:60:4:60|t %s", tostring(entry.iconID or 134400), entry.name)
+	local title = format("|T%s:14:14:0:0:64:64:4:60:4:60|t %s", tostring(entry.iconID or 134400), CooldownManagerUtils:GetEntryDisplayName(entry))
 	MenuUtil.CreateContextMenu(button, function(_, root)
 		CooldownManagerUtils.BuildVisibilityMenu(root, {
 			title = title,
@@ -443,9 +443,7 @@ local function CreateItemButton(parent, index)
 		if draggedButton then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		local displaySpellID = CooldownManagerUtils:GetDisplaySpellID(self.entry)
-		GameTooltip:SetSpellByID(displaySpellID)
-		if GameTooltip:NumLines() == 0 then GameTooltip:SetText(self.entry.name) end
-		GameTooltip:AddLine("ID: " .. tostring(displaySpellID), 0.5, 0.5, 0.5)
+		CooldownManagerUtils:SetEntryTooltip(GameTooltip, self.entry, displaySpellID, true)
 		AddEnchantProcTooltip(GameTooltip, self.entry)
 		if CooldownManagerUtils.AddReactiveProcTooltip then CooldownManagerUtils.AddReactiveProcTooltip(GameTooltip, displaySpellID) end
 		if not self.category.readOnly and not IsProcPoolCategory(self.category.key) and CooldownManagerUtils.FormatVisibilitySummary then
@@ -666,7 +664,7 @@ function CooldownManagerUtils:RefreshReminderSettings()
 						button.VisBadge:SetVertexColor(0.35, 0.85, 1, 1)
 					end
 				end
-				button.Filter:SetShown(filter ~= "" and not entry.name:lower():find(filter, 1, true))
+				button.Filter:SetShown(filter ~= "" and not CooldownManagerUtils:EntryMatchesFilter(entry, filter))
 				button:Show()
 			end
 			for itemIndex = #model.entries + 1, #frame.Container.buttons do
@@ -891,7 +889,14 @@ local function ShowAddBuffRowTooltip(tooltip, row)
 	if row.listing == "custom" then
 		AddCustomBuffTooltip(tooltip)
 	elseif row.listing == "listed" then
-		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ADDBUFF_LISTED"), 0.5, 0.5, 0.5)
+		local existingEntry = CooldownManagerUtils:GetBuffEntry(row.spellID, row.name)
+		local displayName = existingEntry and CooldownManagerUtils:GetEntryDisplayName(existingEntry)
+		if displayName and displayName ~= "" and displayName ~= row.name then
+			tooltip:AddLine(format(CooldownManagerUtils:Trans("LID_ADDBUFF_LISTED_AS"), displayName), 0.5, 0.5, 0.5)
+		else
+			tooltip:AddLine(CooldownManagerUtils:Trans("LID_ADDBUFF_LISTED"), 0.5, 0.5, 0.5)
+		end
+		if existingEntry and existingEntry.allVersions then tooltip:AddLine(CooldownManagerUtils:Trans("LID_BUFFREMINDER_ALL_VERSIONS"), 0.25, 0.85, 0.75, true) end
 	elseif row.listing == "active" then
 		tooltip:AddLine(CooldownManagerUtils:Trans("LID_ACTIVEBUFFS_DRAG"), 0.5, 0.8, 1, true)
 	else
